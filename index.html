@@ -683,7 +683,20 @@ const winGaps = side => WINDOWS.filter(w => w.side === side).map(w => ({ c: w.c,
 // exterior walls: weathered siding outside, old wallpaper inside
 const extLayers = sign => [{ mat: sidingMat, off: 0.08 * sign, t: 0.14 }, { mat: wallpaperMat, off: -0.08 * sign, t: 0.14 }];
 wallRun('x', HOUSE.z0, HOUSE.x0 - 0.15, HOUSE.x1 + 0.15, winGaps('N'), extLayers(-1), 0.3);
-wallRun('x', HOUSE.z1, HOUSE.x0 - 0.15, HOUSE.x1 + 0.15, winGaps('S'), extLayers(1), 0.3);
+const FRONT_DOOR = { c: 1.95, w: 1.1, bottom: 0, top: 2.25 };
+wallRun('x', HOUSE.z1, HOUSE.x0 - 0.15, HOUSE.x1 + 0.15, [...winGaps('S'), FRONT_DOOR], extLayers(1), 0.3);
+{ // front door: survivors can run through, zombies can't (they must break in through the windows)
+  const x0 = FRONT_DOOR.c - FRONT_DOOR.w / 2, x1 = FRONT_DOOR.c + FRONT_DOOR.w / 2;
+  boxes.push({ minX: x0, maxX: x1, minZ: HOUSE.z1 - 0.2, maxZ: HOUSE.z1 + 0.2, zombieOnly: true });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: .7 });
+  const hinge = new THREE.Group(); hinge.position.set(x0 + 0.03, 0, HOUSE.z1 - 0.18); hinge.rotation.y = -1.9; scene.add(hinge);
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.15, 0.06), doorMat); slab.position.set(0.5, 1.08, 0); slab.castShadow = true; hinge.add(slab);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), metalMat); knob.position.set(0.9, 1.0, 0.05); hinge.add(knob);
+  for (const [x, w] of [[x0 - 0.05, 0.1], [x1 + 0.05, 0.1]]) { const post = new THREE.Mesh(new THREE.BoxGeometry(w, 2.3, 0.36), trimMat); post.position.set(x, 1.15, HOUSE.z1); scene.add(post); }
+  const step = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.8), concreteMat); step.position.set(FRONT_DOOR.c, 0.06, HOUSE.z1 + 0.55); step.receiveShadow = true; scene.add(step);
+  const porchLight = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffc070, emissiveIntensity: 5 }));
+  porchLight.position.set(x1 + 0.35, 2.3, HOUSE.z1 + 0.25); scene.add(porchLight);
+}
 wallRun('z', HOUSE.x1, HOUSE.z0, HOUSE.z1, winGaps('E'), extLayers(1), 0.3);
 wallRun('z', HOUSE.x0, HOUSE.z0, HOUSE.z1, winGaps('W'), extLayers(-1), 0.3);
 // interior walls with doorways
@@ -810,6 +823,7 @@ for (const [name, x, z, rot] of FURNITURE) {
 function collide(pos, r, who = 'player') {
   for (const b of boxes) {
     if (b.win && who === 'zombie' && b.win.boards === 0) continue; // zombies climb through open windows
+    if (b.zombieOnly && who !== 'zombie') continue;                // survivors walk through the front door
     const cx = clamp(pos.x, b.minX, b.maxX), cz = clamp(pos.z, b.minZ, b.maxZ);
     const dx = pos.x - cx, dz = pos.z - cz, d2 = dx * dx + dz * dz;
     if (d2 >= r * r) continue;
@@ -1811,6 +1825,11 @@ function handle(m, local) {
     case 'start':
       coop = !!m.coop; hostRole = m.hostRole; myRole = coop ? 'shooter' : isHost ? hostRole : other(hostRole);
       downed.clear(); setupRound(); break;
+    case 'heli':
+      if (local) break;
+      remoteHeli = m.on ? { ang: m.ang, t: HELI_TIME } : null;
+      if (m.on) feed(myRole === 'zombie' ? 'A chopper gunner is overhead — take cover!' : 'Your teammate called in a chopper gunner!');
+      break;
     case 'revive':
       downed.delete(m.who);
       if (m.who === myId() && !me.alive && phase === 'playing') { me.alive = true; me.hp = Math.round(me.maxHp / 2); me.lastHit = 0; banner('REVIVED!', 'Your teammate picked you up'); sfx.reward(); }
@@ -1879,6 +1898,7 @@ function handle(m, local) {
     case 'dmg':
       if (m.to !== myRole || !me.alive || phase !== 'playing') return;
       if (m.who && m.who !== myId()) return; // co-op: this hit was meant for the other survivor
+      if (me.heli) return; // safe up in the chopper
       { let dmg = m.amount; if (me.armor > 0) { const a = Math.min(me.armor, dmg * 0.75); me.armor -= a; dmg -= a; } me.hp -= dmg; }
       dmgFlash = 1; sfx.hurt(); me.lastHit = 0;
       if (myRole === 'shooter') { if (streak.n >= 3) feed(`Kill streak of ${streak.n} lost`); streak.n = 0; }
@@ -1956,15 +1976,17 @@ function setupRound() {
   while (decals.length) scene.remove(decals.pop());
   for (const t of turrets.values()) scene.remove(t.g); turrets.clear();
   for (const d of drops.values()) scene.remove(d.s); drops.clear();
-  wave = 0; waveLeft = 0; waveState = 'break'; breakT = 5; remaining = 0; aiSpawnT = 3;
-  pts = 500; myKills = 0; streak.n = 0; inv.turret = 0; inv.arty = 0; oneShotT = cashT = rampageT = 0;
+  wave = 0; waveLeft = 0; waveState = 'break'; breakT = INTRO_LAND + 6; remaining = 0; aiSpawnT = 3;
+  me.heli = null; remoteHeli = null; introT = 0; // every match opens with the chopper insertion
+  if (isHost) for (let i = 0; i < 14; i++) { const a = R() * Math.PI * 2, r = 13 + R() * 12; spawnAI(Math.cos(a) * r, Math.sin(a) * r * 0.9 + 4); } // the yard horde
+  pts = 500; myKills = 0; streak.n = 0; inv.turret = 0; inv.arty = 0; inv.heli = 0; oneShotT = cashT = rampageT = 0;
   perks.hide = perks.hands = perks.adren = perks.armor = perks.speed = false; me.armor = 0; toggleArmory(false);
   for (const k of Object.keys(ws)) { setMk2Look(k, false); delete ws[k]; }
   loadout = []; me.radio = false; me.swapT = 0; me.clickT = 0; me.lastHit = 99;
   me.alive = true; me.vy = 0; me.y = 0; me.stamina = 100; me.reload = 0; me.fireCd = 0; me.attackCd = 0; me.summonCd = 8;
   for (const w of WINDOWS) setBoards(w, MAX_BOARDS);
   navDirty = true;
-  if (myRole === 'shooter') { me.maxHp = me.hp = 100; if (coop && !isHost) me.pos.set(1.5, 0, -3); else me.pos.set(4, 0, -3); me.yaw = 0; giveWeapon('ar15'); }
+  if (myRole === 'shooter') { me.maxHp = me.hp = 100; me.pos.set(LAND.x + doorSide() * 2.2, 0, LAND.z); me.yaw = 0; giveWeapon('ar15'); startHeli(true); }
   else { me.maxHp = me.hp = 200; spawnZombieFar(); }
   me.pitch = 0;
   if (mode === 'solo') setRemoteRole(null);
@@ -2006,6 +2028,7 @@ function applyRoleVisuals() {
 function endRound(winner) { emit({ t: 'end', winner, kills, downs: alphaDowns, wave }); }
 function showEnd(winner, k, d, w) {
   phase = 'ended'; document.exitPointerLock?.(); me.radio = false; aimRing.visible = false;
+  me.heli = null; remoteHeli = null; introT = -1; heliWorld.visible = false; heliVM.visible = false; heliSpot.intensity = 0; rotorSound(false);
   const iWon = (winner === myRole);
   const endless = mode === 'solo' || coop;
   $('endTitle').textContent = endless ? `${coop ? 'YOU BOTH' : 'YOU'} SURVIVED ${Math.max(0, (w || 1) - 1)} ROUNDS` : winner === 'shooter' ? 'SURVIVOR WINS' : 'ZOMBIES WIN';
@@ -2023,7 +2046,8 @@ function die() {
   else { me.respawn = 5; emit({ t: 'zdown' }); }
 }
 function toMenu() {
-  mode = 'menu'; phase = 'menu'; coop = false; downed.clear(); resetNet(); setRemoteRole(null);
+  mode = 'menu'; phase = 'menu'; coop = false; downed.clear();
+  me.heli = null; remoteHeli = null; introT = -1; heliWorld.visible = false; heliVM.visible = false; rotorSound(false); resetNet(); setRemoteRole(null);
   for (const z of ai.values()) scene.remove(z.mesh); ai.clear(); clearCorpses();
   for (const t of turrets.values()) scene.remove(t.g); turrets.clear();
   for (const d of drops.values()) scene.remove(d.s); drops.clear();
@@ -2171,7 +2195,7 @@ addEventListener('keydown', e => {
   if (myRole === 'shooter' && me.alive && !e.repeat) {
     if (e.code === 'KeyE' && armoryOpen) { toggleArmory(false); return; }
     if (e.code === 'KeyE') { const w = nearestWindow(); if (!(w && w.boards < MAX_BOARDS)) { const s = nearestStation(); if (s) useStation(s); } }
-    if (e.code === 'KeyT') placeTurret();
+    if (e.code === 'KeyT') useStreakT();
     if (e.code === 'KeyG') toggleRadio();
     if (e.code === 'Digit1' && loadout[0]) equip(loadout[0]);
     if (e.code === 'Digit2' && loadout[1]) equip(loadout[1]);
@@ -2214,7 +2238,7 @@ if (IS_TOUCH) {
     keys.KeyE = true; const w = nearestWindow(); if (!(w && w.boards < MAX_BOARDS)) { const s = nearestStation(); if (s) useStation(s); }
   }, () => keys.KeyE = false);
   hold('tSwap', () => cycleWeapon(1));
-  hold('tTurret', () => placeTurret());
+  hold('tTurret', () => useStreakT());
   hold('tArty', () => toggleRadio());
   $('armory').addEventListener('click', e => { const row = e.target.closest('.arow'); if (row) armoryBuy(+row.dataset.i); });
 }
@@ -2285,7 +2309,7 @@ const ws = {};                 // per owned weapon: { clip, reserve, mk2 }
 let loadout = [], curW = 'm4lp', pts = 0, myKills = 0;
 const perks = { hide: false, hands: false, adren: false, armor: false, speed: false };
 let oneShotT = 0, cashT = 0, rampageT = 0;
-const streak = { n: 0 }, inv = { turret: 0, arty: 0 };
+const streak = { n: 0 }, inv = { turret: 0, arty: 0, heli: 0 };
 
 function wstat(k) {
   const W = WEAPONS[k], mk = ws[k] && ws[k].mk2;
@@ -2314,6 +2338,7 @@ function banner(title, sub = '') {
 }
 
 function fire() {
+  if (me.heli) { heliFire(); return; }
   if (me.fireCd > 0 || me.reload > 0 || !me.alive || me.swapT > 0 || me.radio) return;
   const W = WEAPONS[curW], S = ws[curW], st = wstat(curW);
   if (S.clip <= 0) { if (S.reserve > 0) startReload(); else if (me.clickT <= 0) { tone(900, 0.03, 'square', 0.05); me.clickT = 0.3; banner('OUT OF AMMO', 'Buy ammo at a wall gun or find an ammo drop'); } return; }
@@ -2364,7 +2389,7 @@ function finishReload() {
 }
 function onKill(src, head) {
   myKills++; addPts(head ? 100 : 60); streak.n++;
-  if (streak.n === 5) { inv.turret++; banner('5 KILL STREAK', 'Sentry turret ready — press T to deploy it'); sfx.reward(); }
+  if (streak.n === 5) { inv.heli++; banner('5 KILL STREAK', 'CHOPPER GUNNER ready — press T to fly it'); sfx.reward(); }
   if (streak.n === 7) { rampageT = 25; banner('RAMPAGE!', 'Faster fire for 25 seconds'); sfx.reward(); }
   if (streak.n === 10) { inv.arty++; banner('10 KILL STREAK', 'Artillery radio ready — press G'); sfx.reward(); }
   if (streak.n > 10 && streak.n % 5 === 0) { inv.turret++; if (streak.n % 10 === 0) inv.arty++; banner(`${streak.n} KILL STREAK`, 'Bonus rewards: turret' + (streak.n % 10 === 0 ? ' + artillery' : '')); sfx.reward(); }
@@ -2534,6 +2559,11 @@ function makeTurretMesh() {
   fl.material.color.setRGB(6, 4, 2); fl.scale.setScalar(0.45); fl.position.set(0, 0.02, -0.8); fl.visible = false; head.add(fl);
   shadowy(g); return { g, head, fl };
 }
+// T: bail out of the chopper, call in a chopper, or drop a turret
+function useStreakT() {
+  if (me.heli) { if (!me.heli.intro) endHeli(); return; }
+  if (inv.heli > 0) startHeli(); else placeTurret();
+}
 function placeTurret() {
   if (myRole !== 'shooter' || inv.turret <= 0 || !me.alive) return;
   inv.turret--;
@@ -2638,6 +2668,231 @@ function explosion(x, z) {
   sfx.explode(distVol(x, z) * 0.9 + 0.1);
 }
 
+// ---- chopper gunner (5 kill streak): circle the house in a helicopter on a door minigun ----
+const HELI_TIME = 30, HELI_R = 21, HELI_H = 15, HELI_SPEED = 0.17;
+const heliPath = (ang, t) => new THREE.Vector3(Math.cos(ang) * HELI_R, HELI_H + Math.sin(t * 0.8) * 0.6, Math.sin(ang) * HELI_R);
+function makeHeli() {
+  const g = new THREE.Group();
+  const olive = new THREE.MeshStandardMaterial({ color: 0x3d4430, roughness: .55, metalness: .4, envMap: envTex, envMapIntensity: .5 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: .5, metalness: .6 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x0a1418, roughness: .05, metalness: .9, envMap: envTex, envMapIntensity: 1 });
+  const add = (m, x, y, z) => { m.position.set(x, y, z); g.add(m); return m; };
+  const body = add(new THREE.Mesh(new THREE.CapsuleGeometry(1.1, 3.2, 8, 16), olive), 0, 0, 0); body.rotation.x = Math.PI / 2; body.scale.set(1, 1, 0.85);
+  const nose = add(new THREE.Mesh(new THREE.SphereGeometry(1.0, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), glass), 0, 0.15, -2.1); nose.rotation.x = -Math.PI / 2;
+  const boom = add(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.45, 5, 10), olive), 0, 0.3, 4.3); boom.rotation.x = Math.PI / 2;
+  add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.3, 0.9), olive), 0, 0.9, 6.6);
+  const tailRotor = new THREE.Group(); tailRotor.position.set(0.25, 0.9, 6.7); g.add(tailRotor);
+  for (let i = 0; i < 2; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.4, 0.12), dark); b.rotation.x = i * Math.PI / 2; tailRotor.add(b); }
+  const mast = add(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 0.6, 10), dark), 0, 1.3, -0.2);
+  const rotor = new THREE.Group(); rotor.position.set(0, 1.65, -0.2); g.add(rotor);
+  for (let i = 0; i < 4; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 6.5), dark); b.position.z = 0; b.rotation.y = i * Math.PI / 2; b.geometry.translate(0, 0, 3.2); rotor.add(b); }
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(6.5, 32), new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: .18, side: THREE.DoubleSide, depthWrite: false }));
+  disc.rotation.x = -Math.PI / 2; rotor.add(disc);
+  for (const sx of [-1, 1]) {
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.6, 8), dark), sx * 0.9, -1.35, 0).rotation.x = Math.PI / 2;
+    for (const z of [-0.9, 0.9]) add(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 6), dark), sx * 0.8, -1.1, z).rotation.z = sx * 0.3;
+  }
+  const doorGun = add(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.0, 8), dark), 1.25, 0, -0.3); doorGun.rotation.z = Math.PI / 2;
+  const beacon = add(new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff2020, emissiveIntensity: 6 })), 0, -0.9, 1.5);
+  shadowy(g);
+  Object.assign(g.userData, { rotor, tailRotor, beacon });
+  g.visible = false; scene.add(g);
+  return g;
+}
+const heliWorld = makeHeli();                          // the helicopter other players see
+// the inside of the chopper the gunners ride in: cabin, bench, bulkhead and a cockpit with pilots and glowing instruments
+function makeCabin() {
+  const g = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({ color: 0x2c3028, roughness: .6, metalness: .5, envMap: envTex, envMapIntensity: .3 });
+  const olive = new THREE.MeshStandardMaterial({ color: 0x3d4430, roughness: .75 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x111213, roughness: .6 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x4a3f2e, roughness: .9 });
+  const glassM = new THREE.MeshStandardMaterial({ color: 0x0a1218, roughness: .05, metalness: .9, transparent: true, opacity: .35, envMap: envTex, envMapIntensity: .8 });
+  const B = (w, h, d, m, x, y, z, rx = 0, ry = 0, rz = 0) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.rotation.set(rx, ry, rz); g.add(o); return o; };
+  // floor with grating strips, ceiling, back wall
+  B(2.5, 0.05, 3.8, metal, 0, -0.78, -0.4);
+  for (let i = 0; i < 9; i++) B(2.4, 0.012, 0.04, black, 0, -0.75, -2 + i * 0.4);
+  B(2.5, 0.05, 3.8, olive, 0, 1.0, -0.4);
+  for (const z of [-1.4, -0.2, 1.0]) B(2.5, 0.08, 0.08, metal, 0, 0.95, z);   // ceiling ribs
+  B(2.5, 1.8, 0.06, olive, 0, 0.1, 1.45);                                      // back wall
+  B(2.2, 0.12, 0.5, seatMat, 0, -0.42, 1.15); B(2.2, 0.55, 0.08, seatMat, 0, -0.05, 1.38); // bench seat
+  for (const x of [-0.7, 0, 0.7]) B(0.05, 0.9, 0.02, black, x, 0.1, 1.4);        // cargo straps
+  // side walls only behind the doors (the doors themselves are open)
+  for (const sx of [-1, 1]) { B(0.05, 1.8, 0.9, olive, sx * 1.25, 0.1, 1.0); B(0.05, 1.8, 0.5, olive, sx * 1.25, 0.1, -1.4);
+    B(0.08, 1.8, 0.08, metal, sx * 1.25, 0.1, 0.55); B(0.08, 1.8, 0.08, metal, sx * 1.25, 0.1, -1.15);   // door frame posts
+    B(0.08, 0.06, 1.7, metal, sx * 1.25, -0.76, -0.3); B(0.08, 0.06, 1.7, metal, sx * 1.25, 0.95, -0.3); } // sill + header
+  // bulkhead to the cockpit with an opening in the middle
+  for (const sx of [-1, 1]) B(0.7, 1.8, 0.06, olive, sx * 0.9, 0.1, -1.7);
+  B(1.1, 0.5, 0.06, olive, 0, 0.75, -1.7);
+  // cockpit: floor, pilot seats with pilots, instrument panel, sticks, windshield
+  B(2.2, 0.05, 1.4, metal, 0, -0.78, -2.4);
+  const skin = new THREE.MeshStandardMaterial({ color: 0xc8987a, roughness: .7 });
+  for (const sx of [-1, 1]) {
+    B(0.5, 0.7, 0.08, seatMat, sx * 0.5, -0.1, -2.05); B(0.5, 0.1, 0.5, seatMat, sx * 0.5, -0.45, -2.3);
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.35, 4, 10), olive); torso.position.set(sx * 0.5, 0.02, -2.2); g.add(torso);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.1, 8), skin); neck.position.set(sx * 0.5, 0.33, -2.22); g.add(neck);
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), olive); helmet.position.set(sx * 0.5, 0.47, -2.24); helmet.scale.set(1, 1.05, 1.1); g.add(helmet);
+    const visor = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 8, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.25), black); visor.position.copy(helmet.position); visor.rotation.x = -0.3; g.add(visor);
+    for (const ax of [-1, 1]) { const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.3, 4, 8), olive); arm.position.set(sx * 0.5 + ax * 0.2, 0.0, -2.38); arm.rotation.x = 1.1; g.add(arm); }
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.45, 8), black); stick.position.set(sx * 0.5, -0.4, -2.5); stick.rotation.x = -0.25; g.add(stick);
+  }
+  B(1.9, 0.38, 0.25, black, 0, -0.05, -2.75, -0.35);                            // instrument panel
+  const screen = (x, y, col) => { const s = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.16), new THREE.MeshStandardMaterial({ color: 0, emissive: col, emissiveIntensity: 2.2 }));
+    s.position.set(x, y, -2.61); s.rotation.x = -0.35; g.add(s); };
+  for (const [x, c] of [[-0.75, 0x40ff70], [-0.48, 0x40ff70], [-0.12, 0xffb030], [0.12, 0x30c0ff], [0.48, 0x40ff70], [0.75, 0x40ff70]]) screen(x, -0.02, c);
+  for (let i = 0; i < 14; i++) { const l = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 4), new THREE.MeshStandardMaterial({ color: 0, emissive: [0xff3020, 0x40ff70, 0xffc030][i % 3], emissiveIntensity: 4 }));
+    l.position.set(-0.85 + i * 0.13, 0.13, -2.66); g.add(l); }
+  const wind = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.0), glassM); wind.position.set(0, 0.55, -2.95); wind.rotation.x = 0.45; g.add(wind);
+  B(0.06, 1.0, 0.06, metal, 0, 0.55, -2.92, 0.45);                              // windshield divider
+  const redLamp = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff2010, emissiveIntensity: 5 })); redLamp.position.set(0, 0.92, 0.2); g.add(redLamp);
+  const light = new THREE.PointLight(0xff4a30, 0, 4, 1.5); light.position.set(0, 0.8, 0); g.add(light);
+  const panelGlow = new THREE.PointLight(0x60ff90, 0, 2.2, 1.5); panelGlow.position.set(0, 0.2, -2.4); g.add(panelGlow);
+  g.userData.lights = [light, panelGlow];
+  g.traverse(m => { if (m.isMesh) m.castShadow = false; });
+  g.visible = false; scene.add(g);
+  return g;
+}
+const heliCabin = makeCabin();
+const heliSpot = new THREE.SpotLight(0xe8f0ff, 0, 60, 0.32, 0.5, 1.2); // searchlight sweeping the yard
+heliSpot.castShadow = false; scene.add(heliSpot); scene.add(heliSpot.target);
+let remoteHeli = null;
+// door minigun + door frame the gunner sees
+const heliVM = new THREE.Group();
+{
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: .45, metalness: .8, envMap: envTex, envMapIntensity: .5 });
+  const olive = new THREE.MeshStandardMaterial({ color: 0x3d4430, roughness: .7 });
+  const barrels = new THREE.Group(); barrels.position.set(0, -0.16, -0.75); heliVM.add(barrels);
+  for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, b = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.75, 8), dark);
+    b.rotation.x = Math.PI / 2; b.position.set(Math.cos(a) * 0.035, Math.sin(a) * 0.035, 0); barrels.add(b); }
+  for (const z of [-0.3, 0.1, 0.33]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.01, 6, 16), dark); ring.position.z = z; barrels.add(ring); }
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.32), dark); housing.position.set(0, -0.17, -0.24); heliVM.add(housing);
+  const feed = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.18, 0.1), olive); feed.position.set(-0.12, -0.24, -0.22); heliVM.add(feed);
+  for (const sx of [-1, 1]) { const h = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.14, 8), dark); h.position.set(sx * 0.1, -0.2, -0.05); heliVM.add(h);
+    const glv = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 0.08), handGlove); glv.position.set(sx * 0.1, -0.2, -0.03); heliVM.add(glv); }
+  const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 8), dark); mount.position.set(0, -0.42, -0.25); heliVM.add(mount);
+  heliVM.userData.barrels = barrels;
+  const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  fl.material.color.setRGB(6, 4, 2); fl.scale.setScalar(0.3); fl.position.set(0, -0.16, -1.15); fl.visible = false; heliVM.add(fl); heliVM.userData.flash = fl;
+  heliVM.position.set(0.16, -0.1, 0.05); heliVM.scale.setScalar(0.75); // sit low and to the right like a door gun
+  heliVM.visible = false; camera.add(heliVM);
+}
+let rotorSnd = null;
+function rotorSound(on) {
+  try {
+    if (on && !rotorSnd) {
+      const a = audio(), n = a.createBufferSource(); n.buffer = noiseBuf(); n.loop = true;
+      const f = a.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260;
+      const g = a.createGain(); g.gain.value = 0.25; const lfo = a.createOscillator(), lg = a.createGain(); lfo.frequency.value = 7; lg.gain.value = 0.2; lfo.connect(lg).connect(g.gain);
+      n.connect(f).connect(g).connect(a.destination); n.start(); lfo.start(); rotorSnd = { n, lfo, g };
+    } else if (!on && rotorSnd) { const a = audio(); rotorSnd.g.gain.setTargetAtTime(0, a.currentTime, 0.4); const r = rotorSnd; setTimeout(() => { r.n.stop(); r.lfo.stop(); }, 1500); rotorSnd = null; }
+  } catch (e) {}
+}
+// ---- opening insertion: everyone rides one chopper, circles the yard, lands, then runs for the house ----
+const INTRO_CIRCLE = 17, INTRO_LAND = 23, INTRO_END = 31;
+const LAND = new THREE.Vector3(2, 1.45, 14.5);
+let introT = -1;
+const heliYaw = ang => Math.PI - ang; // nose follows the circle
+// position + heading of the insertion chopper at time t
+function introPose(t) {
+  const a0 = Math.PI / 2;
+  if (t < INTRO_CIRCLE) { const ang = a0 + t * HELI_SPEED * 1.2; return { pos: heliPath(ang, t), yaw: heliYaw(ang) }; }
+  const angEnd = a0 + INTRO_CIRCLE * HELI_SPEED * 1.2, from = heliPath(angEnd, INTRO_CIRCLE), yEnd = heliYaw(angEnd);
+  if (t < INTRO_LAND) { const k = smooth((t - INTRO_CIRCLE) / (INTRO_LAND - INTRO_CIRCLE));
+    const d = ((0 - yEnd + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI; // shortest turn to face the house
+    return { pos: from.clone().lerp(LAND, k), yaw: yEnd + d * k }; }
+  const k = clamp((t - INTRO_LAND - 1.5) / (INTRO_END - INTRO_LAND - 1.5), 0, 1); // short pause on the ground, then lift off and leave
+  return { pos: LAND.clone().add(new THREE.Vector3(0, k * k * 30, k * k * 45)), yaw: 0 };
+}
+// each gunner sits in a side door: host on the right, guest on the left
+const doorSide = () => (isHost || mode === 'solo') ? 1 : -1;
+function doorPos(pose) {
+  const s = doorSide(), c = Math.cos(pose.yaw), sn = Math.sin(pose.yaw), ox = s * 1.05, oz = -0.3;
+  return new THREE.Vector3(pose.pos.x + ox * c + oz * sn, pose.pos.y + 0.35, pose.pos.z - ox * sn + oz * c);
+}
+function startHeli(intro = false) {
+  if (myRole !== 'shooter' || !me.alive || me.heli || phase !== 'playing') return;
+  if (!intro) { if (inv.heli <= 0) return; inv.heli--; }
+  me.reload = 0; me.radio = false; toggleArmory(false);
+  const ang = Math.atan2(me.pos.z, me.pos.x);
+  me.heli = { t: intro ? INTRO_LAND : HELI_TIME, ang, yaw: me.yaw, pitch: me.pitch, cd: 0, spin: 0, intro };
+  me.yaw = (intro ? heliYaw(Math.PI / 2) : heliYaw(ang)) + doorSide() * -Math.PI / 2; me.pitch = -0.5; // look out of your door
+  if (!intro) { emit({ t: 'heli', on: true, ang, who: myId() }); banner('CHOPPER GUNNER', 'Mow them down from above — T to bail out'); }
+  else banner('INSERTION', 'Clear the yard from the chopper — then run for the house!');
+  rotorSound(true); sfx.radio();
+}
+function endHeli(silent = false) {
+  if (!me.heli) return;
+  const intro = me.heli.intro;
+  if (intro) { // hop out next to the landed chopper, facing the house's front door
+    me.pos.set(LAND.x + doorSide() * 2.2, 0, LAND.z); me.yaw = 0; me.pitch = 0;
+  } else { me.yaw = me.heli.yaw; me.pitch = me.heli.pitch; }
+  me.heli = null;
+  if (!silent && !intro) emit({ t: 'heli', on: false, who: myId() });
+  rotorSound(false);
+  if (!silent) banner(intro ? 'RUN FOR THE HOUSE!' : 'BACK ON THE GROUND', intro ? 'Get through the front door, then board up the windows' : '');
+}
+function heliFire() {
+  const h = me.heli; if (h.cd > 0) return; h.cd = 0.055; h.spin = 1;
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  dir.x += (R() - .5) * 0.018; dir.y += (R() - .5) * 0.018; dir.z += (R() - .5) * 0.018; dir.normalize();
+  ray.set(camera.position, dir); ray.far = 80;
+  const targets = [...solidMeshes, ...[...ai.values()].map(a => a.mesh)];
+  if (remote.mesh && remote.role === 'zombie' && remote.alive) targets.push(remote.mesh);
+  const hit = ray.intersectObjects(targets, true)[0];
+  const end = hit ? hit.point : camera.position.clone().addScaledVector(dir, 80);
+  const start = new THREE.Vector3(0, -0.16, -1.1); heliVM.localToWorld(start);
+  if (R() < 0.5) { tracer(start, end); send({ t: 'shot', a: start.toArray(), b: end.toArray(), w: 'lmg' }); }
+  sfx.gun('turret', 0.8);
+  if (hit && hit.object.userData.ent) {
+    const ent = hit.object.userData.ent, head = hit.object.userData.head; blood(hit.point, 5); hitMarker(head);
+    if (ent.kind === 'ai') emit({ t: 'aidmg', id: ent.id, amount: oneShotT > 0 ? 99999 : head ? 140 : 70, head, src: 'heli', by: myId() });
+    else emit({ t: 'dmg', to: 'zombie', amount: 25 });
+  } else if (hit) { sparks(hit.point, 5); if (hit.face && R() < 0.3) bulletHole(hit.point, hit.face.normal.clone().transformDirection(hit.object.matrixWorld)); }
+}
+// where my chopper is right now (for the camera)
+function myHeliPose() {
+  if (!me.heli) return null;
+  if (me.heli.intro) return introPose(introT);
+  return { pos: heliPath(me.heli.ang, me.heli.t), yaw: heliYaw(me.heli.ang) };
+}
+function updateHeli(dt) {
+  if (introT >= 0) { introT += dt; if (introT > INTRO_END) introT = -1; }
+  // my chopper
+  if (me.heli) {
+    const h = me.heli; h.cd -= dt; h.spin = Math.max(0, h.spin - dt * 2);
+    if (h.intro) { if (introT >= INTRO_LAND || introT < 0) endHeli(); }
+    else { h.t -= dt; h.ang += HELI_SPEED * dt; if (h.t <= 0) endHeli(); }
+    if (me.heli && (!me.alive || phase !== 'playing')) endHeli(true);
+  }
+  if (remoteHeli) { remoteHeli.t -= dt; remoteHeli.ang += HELI_SPEED * dt; if (remoteHeli.t <= -1) remoteHeli = null; }
+  // world helicopter: the shared insertion chopper, or the other player's chopper gunner
+  let pose = null;
+  if (introT >= 0) pose = introPose(introT);
+  else if (remoteHeli) pose = { pos: heliPath(remoteHeli.ang, remoteHeli.t), yaw: heliYaw(remoteHeli.ang) };
+  heliWorld.visible = !!pose && phase === 'playing' && !me.heli; // riders see the door frame instead of the hull
+  if (pose) {
+    heliWorld.position.copy(pose.pos);
+    const flying = introT < 0 || introT < INTRO_CIRCLE || introT > INTRO_LAND + 1.5;
+    heliWorld.rotation.set(flying ? 0.08 : 0, pose.yaw, flying && introT < INTRO_LAND ? 0.15 : 0);
+    heliWorld.userData.rotor.rotation.y += dt * 30; heliWorld.userData.tailRotor.rotation.x += dt * 40;
+    heliWorld.userData.beacon.visible = Math.sin(clock * 6) > 0;
+  }
+  // searchlight from whichever chopper is up
+  const lp = pose || myHeliPose();
+  if (lp && lp.pos.y > 4) { heliSpot.position.copy(lp.pos); heliSpot.target.position.set(lp.pos.x * 0.45, 0, lp.pos.z * 0.45); heliSpot.intensity = 120; }
+  else heliSpot.intensity = 0;
+  // rotor noise only while I'm aboard or the insertion chopper is near
+  if (!me.heli && rotorSnd && introT < 0) rotorSound(false);
+  // the cabin and cockpit around the gunner
+  const cp = myHeliPose();
+  heliCabin.visible = !!cp;
+  heliCabin.userData.lights.forEach((l, i) => l.intensity = cp ? (i ? 1.2 : 2.5) : 0);
+  if (cp) { heliCabin.position.copy(cp.pos); heliCabin.rotation.set(0, cp.yaw, Math.sin(clock * 0.7) * 0.02); }
+  // door gun view
+  heliVM.visible = !!me.heli;
+  if (me.heli) { heliVM.userData.barrels.rotation.z += dt * 40 * me.heli.spin; heliVM.userData.flash.visible = me.heli.cd > 0.02 && me.heli.spin > 0.5; heliVM.userData.flash.material.rotation = R() * 6; }
+}
+
 // ---- rounds (host decides, guest mirrors) ----
 const ROUNDS_TO_WIN = 5;
 let wave = 0, waveLeft = 0, waveState = 'break', breakT = 0, remaining = 0;
@@ -2694,6 +2949,7 @@ function updateMe(dt) {
     return;
   }
   $('centerMsg').textContent = '';
+  if (me.heli) { if (mouseDown && locked()) heliFire(); return; } // on the door gun: no walking
   const z = myRole === 'zombie';
   const jm = Math.hypot(touchJoy.x, touchJoy.y) > 0.25; // phone joystick
   const fwd = clamp((keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) + (jm ? -touchJoy.y : 0), -1, 1);
@@ -2722,6 +2978,7 @@ function updateMe(dt) {
   }
 }
 function updateSystems(dt) {
+  updateHeli(dt);
   oneShotT = Math.max(0, oneShotT - dt); cashT = Math.max(0, cashT - dt); rampageT = Math.max(0, rampageT - dt);
   updateStations(dt); updateDrops(dt); updateTurrets(dt);
   boomLight.intensity *= Math.pow(0.002, dt);
@@ -2800,10 +3057,15 @@ function frame(now) {
     gun.visible = claws.visible = flash.visible = false;
     hemi.intensity = 0.5; grade.uniforms.tint.value.set(0.95, 1, 1.08);
   } else {
-    const sk = shake * shake * 0.25;
-    camera.position.set(me.pos.x + (R() - .5) * sk, 1.6 + me.y + Math.sin(me.bob) * 0.05 + (R() - .5) * sk, me.pos.z + (R() - .5) * sk);
-    camera.rotation.set(me.pitch + (R() - .5) * sk * 0.2, me.yaw, Math.sin(me.bob * 0.5) * 0.006);
-    if (myRole === 'shooter') gun.visible = !me.radio;
+    const sk = shake * shake * 0.25, hp_ = myHeliPose();
+    if (hp_) { // riding a chopper door gun
+      const p = doorPos(hp_); camera.position.set(p.x + (R() - .5) * 0.015, p.y + Math.sin(clock * 9) * 0.01, p.z + (R() - .5) * 0.015);
+      camera.rotation.set(me.pitch, me.yaw, Math.sin(clock * 0.7) * 0.03);
+    } else {
+      camera.position.set(me.pos.x + (R() - .5) * sk, 1.6 + me.y + Math.sin(me.bob) * 0.05 + (R() - .5) * sk, me.pos.z + (R() - .5) * sk);
+      camera.rotation.set(me.pitch + (R() - .5) * sk * 0.2, me.yaw, Math.sin(me.bob * 0.5) * 0.006);
+    }
+    if (myRole === 'shooter') { gun.visible = !me.radio && !me.heli; flash.visible = !me.heli; }
   }
   // viewmodels
   me.recoil *= Math.pow(0.0001, dt);
@@ -2846,8 +3108,8 @@ function drawHud() {
   for (const id of ['points', 'weapons', 'streakBox', 'powerups']) $(id).classList.toggle('hidden', !sh);
   if (sh) {
     const S = ws[curW], mag = wstat(curW).mag;
-    $('big').textContent = me.radio ? 'RADIO' : me.reload > 0 ? 'RELOADING' : `${S.clip} / ${S.reserve}`;
-    $('big').style.fontSize = me.reload > 0 || me.radio ? '24px' : '42px';
+    $('big').textContent = me.heli ? (me.heli.intro ? `LANDING IN ${Math.max(0, Math.ceil(INTRO_LAND - introT))}` : `CHOPPER ${Math.ceil(me.heli.t)}s`) : me.radio ? 'RADIO' : me.reload > 0 ? 'RELOADING' : `${S.clip} / ${S.reserve}`;
+    $('big').style.fontSize = me.reload > 0 || me.radio || me.heli ? '24px' : '42px';
     $('big').style.color = !me.radio && S.clip <= mag * 0.2 ? '#ff6050' : '';
     $('small').textContent = me.radio ? 'Click to call artillery · G to cancel' : `${WEAPONS[curW].name}${S.mk2 ? ' MK II' : ''} · KILLS ${myKills}`;
     $('points').textContent = `${pts} pts`;
@@ -2855,7 +3117,7 @@ function drawHud() {
     $('weapons').innerHTML = loadout.map((k, i) => `<span class="${k === curW ? 'on' : ''}">[${i + 1}] ${WEAPONS[k].name}${ws[k].mk2 ? ' MK II' : ''}</span>`).join(' &nbsp; ');
     const perkTxt = Object.entries(perks).filter(([, v]) => v).map(([k]) => `<span class="chip" style="color:${PERKS[k].color}">${PERKS[k].name}</span>`).join('');
     $('streakBox').innerHTML = `KILL STREAK <b style="font-size:18px;color:#ffd24a">${streak.n}</b> <span style="opacity:.6">(next: ${streak.n < 5 ? '5 turret' : streak.n < 7 ? '7 rampage' : streak.n < 10 ? '10 artillery' : (Math.floor(streak.n / 5) + 1) * 5 + ' bonus'})</span><br>` +
-      `<span class="chip ${inv.turret ? 'ready' : ''}">[T] TURRET ×${inv.turret}</span><span class="chip ${inv.arty ? 'ready' : ''}">[G] ARTILLERY ×${inv.arty}</span><br>${perkTxt}`;
+      (inv.heli ? `<span class="chip ready">[T] CHOPPER ×${inv.heli}</span>` : '') + `<span class="chip ${inv.turret ? 'ready' : ''}">[T] TURRET ×${inv.turret}</span><span class="chip ${inv.arty ? 'ready' : ''}">[G] ARTILLERY ×${inv.arty}</span><br>${perkTxt}`;
     $('powerups').innerHTML = [rampageT > 0 ? `<span style="color:#ff7030">🤘 RAMPAGE ${Math.ceil(rampageT)}s</span>` : '',
       oneShotT > 0 ? `<span style="color:#ff5050">ONE-SHOT ${Math.ceil(oneShotT)}s</span>` : '',
       cashT > 0 ? `<span style="color:#ffd24a">DOUBLE CASH ${Math.ceil(cashT)}s</span>` : ''].filter(Boolean).join(' &nbsp; · &nbsp; ');
@@ -2893,7 +3155,7 @@ requestAnimationFrame(frame);
 
 // hooks for automated testing
 window.__dbg = { me, ai, remote, camera, get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
-  get coop() { return coop; }, downed, die: () => { me.hp = 0; die(); },
+  get coop() { return coop; }, downed, get introT() { return introT; }, set introT(v) { introT = v; }, startHeli, inv, die: () => { me.hp = 0; die(); },
   fire: () => { me.fireCd = 0; fire(); }, claw: clawAttack, summon, keys, menuZombies, music, startReload, corpses,
   get wave() { return wave; }, get waveState() { return waveState; }, get pts() { return pts; }, set pts(v) { pts = v; }, streak, inv, ws, get loadout() { return loadout; },
   STATIONS, useStation, giveWeapon, equip, rigs, get gunsLoaded() { return gunsLoaded; }, placeTurret, turrets, callArty, onKill, drops, spawnDrop, emit, get rampageT() { return rampageT; }, perks };
