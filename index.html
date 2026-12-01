@@ -125,6 +125,7 @@
       <div class="roles">
         <div class="role sel" data-role="shooter"><b>🔫 I'm the Survivor</b><small>friend plays the zombie</small></div>
         <div class="role" data-role="zombie"><b>🧟 I'm the Zombie</b><small>friend plays the survivor</small></div>
+        <div class="role" data-role="coop"><b>🤝 Co-op</b><small>both survivors vs. the horde</small></div>
       </div>
       <button id="btnStart" disabled>Start match</button>
       <div><button class="alt back">Back</button></div>
@@ -225,7 +226,7 @@ const ROUND_TIME = 180;
 const ROOM_PREFIX = 'deadsignal-v1-';
 
 // ================= RENDERER / POST =================
-const IS_TOUCH = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window; // phones & tablets
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches; // phones & tablets only (not touchscreen laptops)
 const renderer = new THREE.WebGLRenderer({ antialias: !IS_TOUCH, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? 1 : 1.75));
 renderer.setSize(innerWidth, innerHeight);
@@ -758,9 +759,11 @@ function rebuildNav() {
     navBlocked[cz * NAV.w + cx] = bl;
   }
 }
-function navFill(px, pz) {
-  navDist.fill(-1); const start = navCell(px, pz); if (start < 0) return;
-  const q = [start]; navDist[start] = 0;
+// flow field from every survivor at once, so each zombie heads for whoever is closest
+function navFill(targets) {
+  navDist.fill(-1); const q = [];
+  for (const t of targets) { const c = navCell(t.x, t.z); if (c >= 0 && navDist[c] === -1) { navDist[c] = 0; q.push(c); } }
+  if (!q.length) return;
   for (let qi = 0; qi < q.length; qi++) {
     const c = q[qi], cx = c % NAV.w, cz = (c / NAV.w) | 0;
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -1224,6 +1227,27 @@ const odMat = new THREE.MeshStandardMaterial({ color: 0x3c4430, roughness: .8 })
 // upgraded (MK II) finish
 const mk2Metal = new THREE.MeshStandardMaterial({ color: 0xb08a3a, roughness: .28, metalness: 1, envMap: envTex, envMapIntensity: .5 });
 const mk2Poly = new THREE.MeshStandardMaterial({ color: 0x1a0f2a, roughness: .5, emissive: 0x5a1aa0, emissiveIntensity: .7 });
+// a proper gloved left hand + sleeve, used for magazine swaps and racking the charging handle
+const handGlove = new THREE.MeshStandardMaterial({ color: 0x6b5a42, roughness: .75 });
+const handGlovePad = new THREE.MeshStandardMaterial({ color: 0x2a2620, roughness: .9 });
+const handSleeve = new THREE.MeshStandardMaterial({ color: 0x55603f, roughness: .95 });
+const handSkin = new THREE.MeshStandardMaterial({ color: 0xc8987a, roughness: .7 });
+function buildLeftHand(arm) {
+  const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); arm.add(m); return m; };
+  const cap = (r, l) => new THREE.CapsuleGeometry(r, l, 4, 10);
+  add(new THREE.BoxGeometry(0.085, 0.032, 0.1), handGlove, 0.005, 0, 0);                     // back of the hand
+  add(new THREE.BoxGeometry(0.07, 0.012, 0.075), handGlovePad, 0.005, -0.018, 0.005);         // palm pad
+  for (let i = 0; i < 4; i++) {                                                              // curled fingers
+    const z = -0.038 + i * 0.025, len = i === 0 || i === 3 ? 0.034 : 0.042;
+    add(cap(0.012, len), handGlove, 0.05, -0.006, z, 0, 0, Math.PI / 2 - 0.35);
+    add(cap(0.011, 0.026), handGlove, 0.078, -0.03, z, 0, 0, 0.25);
+    add(new THREE.BoxGeometry(0.012, 0.006, 0.016), handGlovePad, 0.087, -0.046, z);         // knuckle pad
+  }
+  add(cap(0.013, 0.04), handGlove, 0.0, -0.022, -0.06, 0.9, 0, 0.3);                         // thumb
+  add(cap(0.032, 0.04), handSkin, -0.035, -0.012, 0.06, 1.25, 0, -0.5);                      // wrist
+  add(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 12), handGlovePad, -0.055, -0.02, 0.085, 1.2, 0, -0.55); // glove cuff
+  add(cap(0.05, 0.34), handSleeve, -0.13, -0.08, 0.24, 1.15, 0, -0.6);                       // sleeve
+}
 // one builder for all five guns; each has its own detachable mag, charging handle and moving left arm
 function buildWeapon(kind) {
   const model = new THREE.Group(), body = new THREE.Group(); model.add(body);
@@ -1293,9 +1317,7 @@ function buildWeapon(kind) {
   b(B(0.07, 0.09, 0.1), glove, 0.01, -0.1, 0.0, -0.3, model);
   b(new THREE.CapsuleGeometry(0.05, 0.28, 4, 8), sleeve, 0.06, -0.17, 0.2, 1.2, model);
   const arm = new THREE.Group(); arm.position.copy(LH_REST); model.add(arm);
-  arm.add(new THREE.Mesh(B(0.08, 0.06, 0.12), glove));
-  for (let i = 0; i < 4; i++) { const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.05, 3, 6), glove); f.rotation.z = P2; f.position.set(0.05, 0, -0.04 + i * 0.026); arm.add(f); }
-  const ls = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.35, 4, 8), sleeve); ls.position.set(-0.1, -0.09, 0.2); ls.rotation.set(1.1, 0, -0.6); arm.add(ls);
+  buildLeftHand(arm);
   body.traverse(o => { if (o.isMesh) o.userData.baseMat = o.material; });
   model.visible = false;
   return { model, body, mag, handle, arm, muzzleZ };
@@ -1350,7 +1372,8 @@ function normalizeGun(root, cls, fix = {}) {
     if (!m.isMesh) return;
     const p = m.geometry.attributes.position, step = Math.max(1, Math.floor(p.count / 3000));
     for (let i = 0; i < p.count; i += step) pts.push(v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld).clone());
-    (Array.isArray(m.material) ? m.material : [m.material]).forEach(mt => { mt.envMap = envTex; mt.envMapIntensity = 1.2; });
+    // textured guns get full reflections; plain untextured ones stay dark so they don't wash out gray
+    (Array.isArray(m.material) ? m.material : [m.material]).forEach(mt => { mt.envMap = envTex; mt.envMapIntensity = mt.map ? 1.2 : 0.3; if (!mt.map && mt.color) mt.color.multiplyScalar(0.7); });
     m.userData.glb = true;
   });
   const box = new THREE.Box3().setFromPoints(pts), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
@@ -1761,6 +1784,9 @@ function startRainSound() {
 let mode = 'menu';        // menu | solo | online
 let phase = 'menu';       // menu | playing | ended
 let isHost = false;
+let coop = false;                 // co-op: both players are survivors vs. the AI horde
+const downed = new Set();         // co-op: which players ('h' host / 'g' guest) are down
+const myId = () => isHost ? 'h' : 'g', otherId = () => isHost ? 'g' : 'h';
 let myRole = 'shooter';
 let hostRole = 'shooter';
 let roundTime = ROUND_TIME;
@@ -1771,7 +1797,7 @@ const me = { pos: new THREE.Vector3(), y: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, m
   ammo: 30, reload: 0, fireCd: 0, attackCd: 0, summonCd: 0, respawn: 0, bob: 0, swing: 0, recoil: 0, sway: 0 };
 const remote = { role: null, mesh: null, pos: new THREE.Vector3(), target: new THREE.Vector3(), yaw: 0, alive: true, hp: 100, maxHp: 100, speed: 0 };
 const ai = new Map();      // id -> {id, pos, target, yaw, hp, cd, mesh, speed, moving}
-let aiId = 0, aiSpawnT = 4, netT = 0, groanT = 3, dmgFlash = 0, navT = 0, repairT = 0;
+let aiId = 0, aiSpawnT = 4, netT = 0, groanT = 3, dmgFlash = 0, navT = 0, repairT = 0, reviveT = 0;
 
 const other = r => r === 'shooter' ? 'zombie' : 'shooter';
 
@@ -1783,18 +1809,26 @@ function send(msg) { if (conn && conn.open) conn.send(msg); }
 function handle(m, local) {
   switch (m.t) {
     case 'start':
-      hostRole = m.hostRole; myRole = isHost ? hostRole : other(hostRole); setupRound(); break;
+      coop = !!m.coop; hostRole = m.hostRole; myRole = coop ? 'shooter' : isHost ? hostRole : other(hostRole);
+      downed.clear(); setupRound(); break;
+    case 'revive':
+      downed.delete(m.who);
+      if (m.who === myId() && !me.alive && phase === 'playing') { me.alive = true; me.hp = Math.round(me.maxHp / 2); me.lastHit = 0; banner('REVIVED!', 'Your teammate picked you up'); sfx.reward(); }
+      else if (!local) feed('Your teammate is back up!');
+      break;
     case 'end':
       showEnd(m.winner, m.kills, m.downs, m.wave); break;
     case 'wave':
       wave = m.n; waveState = 'active';
       banner(`ROUND ${m.n}`, `${m.count} zombies incoming`); sfx.round();
+      if (coop && myRole === 'shooter' && !me.alive) { me.alive = true; me.hp = me.maxHp; feed('You are back in the fight!'); }
+      downed.clear();
       if (myRole === 'shooter' && me.alive) { me.hp = me.maxHp; if (perks.armor) me.armor = 100; }
       break;
     case 'cleared':
-      waveState = 'break'; banner(`ROUND ${m.n} SURVIVED`, mode === 'online' && m.n >= ROUNDS_TO_WIN - 1 ? 'Final round next!' : 'Next round in 10 seconds — go spend your points'); break;
+      waveState = 'break'; banner(`ROUND ${m.n} SURVIVED`, mode === 'online' && !coop && m.n >= ROUNDS_TO_WIN - 1 ? 'Final round next!' : 'Next round in 10 seconds — go spend your points'); break;
     case 'kill':
-      if (myRole === 'shooter') onKill(m.src, m.head); break;
+      if (myRole === 'shooter' && (!m.by || m.by === myId())) onKill(m.src, m.head); break;
     case 'drop':
       spawnDrop(m.id, m.kind, m.x, m.z); break;
     case 'pickup': {
@@ -1844,6 +1878,7 @@ function handle(m, local) {
       break;
     case 'dmg':
       if (m.to !== myRole || !me.alive || phase !== 'playing') return;
+      if (m.who && m.who !== myId()) return; // co-op: this hit was meant for the other survivor
       { let dmg = m.amount; if (me.armor > 0) { const a = Math.min(me.armor, dmg * 0.75); me.armor -= a; dmg -= a; } me.hp -= dmg; }
       dmgFlash = 1; sfx.hurt(); me.lastHit = 0;
       if (myRole === 'shooter') { if (streak.n >= 3) feed(`Kill streak of ${streak.n} lost`); streak.n = 0; }
@@ -1854,7 +1889,7 @@ function handle(m, local) {
       { const z = ai.get(m.id); if (!z) return; z.hp -= m.amount;
         if (z.hp <= 0) {
           const x = z.pos.x, zz = z.pos.z; killAI(z); kills++;
-          emit({ t: 'kill', src: m.src, head: !!m.head });
+          emit({ t: 'kill', src: m.src, head: !!m.head, by: m.by });
           if (R() < 0.05 && drops.size < 2) emit({ t: 'drop', id: 'd' + (++dropId), kind: ['ammo', 'oneshot', 'cash', 'bomb'][Math.floor(R() * 4)], x, z: zz });
         } }
       break;
@@ -1863,7 +1898,12 @@ function handle(m, local) {
       if (!local) { sfx.roar(distVol(m.x, m.z) + .3); feed('The zombie called the horde!'); }
       break;
     case 'dead':
-      if (isHost && phase === 'playing') endRound('zombie'); break;
+      if (coop) {
+        downed.add(m.who);
+        if (!local) feed('Your teammate is down! Hold E next to them to revive.');
+        if (isHost && phase === 'playing' && downed.size >= 2) endRound('zombie');
+      } else if (isHost && phase === 'playing') endRound('zombie');
+      break;
     case 'zdown':
       alphaDowns++; if (!local) { feed('You took down the Alpha! It will be back…'); blood(new THREE.Vector3(remote.pos.x, 1.2, remote.pos.z), 25, true); } break;
     case 'shot':
@@ -1924,14 +1964,15 @@ function setupRound() {
   me.alive = true; me.vy = 0; me.y = 0; me.stamina = 100; me.reload = 0; me.fireCd = 0; me.attackCd = 0; me.summonCd = 8;
   for (const w of WINDOWS) setBoards(w, MAX_BOARDS);
   navDirty = true;
-  if (myRole === 'shooter') { me.maxHp = me.hp = 100; me.pos.set(4, 0, -3); me.yaw = 0; giveWeapon('m4lp'); }
+  if (myRole === 'shooter') { me.maxHp = me.hp = 100; if (coop && !isHost) me.pos.set(1.5, 0, -3); else me.pos.set(4, 0, -3); me.yaw = 0; giveWeapon('ar15'); }
   else { me.maxHp = me.hp = 200; spawnZombieFar(); }
   me.pitch = 0;
   if (mode === 'solo') setRemoteRole(null);
   applyRoleVisuals();
   $('menu').classList.add('hidden'); $('endScreen').classList.add('hidden'); $('hud').classList.remove('hidden');
   $('feed').innerHTML = '';
-  feed(myRole === 'shooter' ? (mode === 'online' ? `Survive ${ROUNDS_TO_WIN} rounds. Earn points to buy guns and perks.` : 'Survive as many rounds as you can.') : 'Hunt down the survivor. Q summons the horde.');
+  if (coop) feed('CO-OP: survive together. If your teammate goes down, stand next to them and hold E to revive.');
+  else feed(myRole === 'shooter' ? (mode === 'online' ? `Survive ${ROUNDS_TO_WIN} rounds. Earn points to buy guns and perks.` : 'Survive as many rounds as you can.') : 'Hunt down the survivor. Q summons the horde.');
   if (myRole === 'zombie') sfx.roar(0.6);
   startRainSound();
   const k = s => `<kbd>${s}</kbd>`;
@@ -1959,29 +2000,30 @@ function applyRoleVisuals() {
   for (const id of ['tReload', 'tSwap', 'tTurret', 'tArty']) $(id).style.display = z ? 'none' : '';
   $('hpLbl').textContent = z ? 'ALPHA HEALTH' : 'HEALTH';
   $('enemyBox').classList.toggle('hidden', mode === 'solo');
-  $('enemyLbl').textContent = z ? 'SURVIVOR' : 'ALPHA ZOMBIE';
+  $('enemyLbl').textContent = coop ? 'TEAMMATE' : z ? 'SURVIVOR' : 'ALPHA ZOMBIE';
   if (remote.mesh) highlightRemote();
 }
 function endRound(winner) { emit({ t: 'end', winner, kills, downs: alphaDowns, wave }); }
 function showEnd(winner, k, d, w) {
   phase = 'ended'; document.exitPointerLock?.(); me.radio = false; aimRing.visible = false;
   const iWon = (winner === myRole);
-  $('endTitle').textContent = mode === 'solo' ? `YOU SURVIVED ${Math.max(0, (w || 1) - 1)} ROUNDS` : winner === 'shooter' ? 'SURVIVOR WINS' : 'ZOMBIES WIN';
-  $('endTitle').style.color = iWon ? '#b5ff6b' : '#ff5a5a';
-  $('endSub').textContent = `${mode === 'solo' ? `Died on round ${w}.` : iWon ? 'You won!' : 'You lost.'}  Zombies killed: ${k}${mode === 'online' ? ` · Alpha taken down: ${d}×` : ''}`;
+  const endless = mode === 'solo' || coop;
+  $('endTitle').textContent = endless ? `${coop ? 'YOU BOTH' : 'YOU'} SURVIVED ${Math.max(0, (w || 1) - 1)} ROUNDS` : winner === 'shooter' ? 'SURVIVOR WINS' : 'ZOMBIES WIN';
+  $('endTitle').style.color = endless || !iWon ? '#ff5a5a' : '#b5ff6b';
+  $('endSub').textContent = `${endless ? `${coop ? 'The team fell' : 'Died'} on round ${w}.` : iWon ? 'You won!' : 'You lost.'}  Zombies killed: ${k}${mode === 'online' && !coop ? ` · Alpha taken down: ${d}×` : ''}${coop ? ` · Your kills: ${myKills}` : ''}`;
   $('endHostBtns').classList.toggle('hidden', !isHost);
-  $('btnSwap').textContent = mode === 'solo' ? 'Play again' : 'Rematch · swap roles';
-  $('btnSame').classList.toggle('hidden', mode === 'solo');
+  $('btnSwap').textContent = endless ? 'Play again' : 'Rematch · swap roles';
+  $('btnSame').classList.toggle('hidden', endless);
   $('endGuest').classList.toggle('hidden', isHost);
   $('hud').classList.add('hidden'); $('endScreen').classList.remove('hidden');
 }
 function die() {
   me.alive = false; blood(new THREE.Vector3(me.pos.x, 1.2, me.pos.z), 25, myRole === 'zombie');
-  if (myRole === 'shooter') emit({ t: 'dead' });
+  if (myRole === 'shooter') emit({ t: 'dead', who: myId() });
   else { me.respawn = 5; emit({ t: 'zdown' }); }
 }
 function toMenu() {
-  mode = 'menu'; phase = 'menu'; resetNet(); setRemoteRole(null);
+  mode = 'menu'; phase = 'menu'; coop = false; downed.clear(); resetNet(); setRemoteRole(null);
   for (const z of ai.values()) scene.remove(z.mesh); ai.clear(); clearCorpses();
   for (const t of turrets.values()) scene.remove(t.g); turrets.clear();
   for (const d of drops.values()) scene.remove(d.s); drops.clear();
@@ -1992,9 +2034,21 @@ function toMenu() {
   showBox('mainBtns');
 }
 function shooterPos() {
-  if (myRole === 'shooter') return { x: me.pos.x, z: me.pos.z, alive: me.alive && phase === 'playing' };
-  if (remote.role === 'shooter') return { x: remote.pos.x, z: remote.pos.z, alive: remote.alive };
+  if (myRole === 'shooter') return { x: me.pos.x, z: me.pos.z, alive: me.alive && phase === 'playing', who: myId() };
+  if (remote.role === 'shooter') return { x: remote.pos.x, z: remote.pos.z, alive: remote.alive, who: otherId() };
   return { x: 0, z: 0, alive: false };
+}
+// every living survivor (two in co-op)
+function survivors() {
+  const list = [];
+  if (myRole === 'shooter' && me.alive && phase === 'playing') list.push({ x: me.pos.x, z: me.pos.z, alive: true, who: myId() });
+  if (remote.role === 'shooter' && remote.alive) list.push({ x: remote.pos.x, z: remote.pos.z, alive: true, who: otherId() });
+  return list;
+}
+function nearestSurvivor(p) {
+  let best = { x: 0, z: 0, alive: false }, bd = 1e9;
+  for (const s of survivors()) { const d = Math.hypot(s.x - p.x, s.z - p.z); if (d < bd) { bd = d; best = s; } }
+  return best;
 }
 
 // ================= REMOTE PLAYER =================
@@ -2044,9 +2098,10 @@ function updateAIHost(dt) {
   updateWaves(dt);
   const sp = shooterPos();
   navT -= dt;
-  if (navT <= 0) { navT = 0.25; if (navDirty) { rebuildNav(); navDirty = false; } navFill(sp.x, sp.z); }
+  if (navT <= 0) { navT = 0.25; if (navDirty) { rebuildNav(); navDirty = false; } navFill(survivors()); }
   for (const z of ai.values()) {
     z.cd -= dt;
+    const sp = nearestSurvivor(z.pos); // in co-op each zombie goes for whoever is closest
     const pdx = sp.x - z.pos.x, pdz = sp.z - z.pos.z, pd = Math.hypot(pdx, pdz) || 1;
     // where am I heading? outside: my window. Boarded: tear boards. Open: climb through. Inside: path to the player.
     z.inside = inHouse(z.pos.x, z.pos.z);
@@ -2073,7 +2128,7 @@ function updateAIHost(dt) {
     z.pos.x += mvx * z.speed * dt; z.pos.z += mvz * z.speed * dt; collide(z.pos, 0.3, 'zombie');
     z.moving = tearing ? 0 : Math.hypot(z.pos.x - ox, z.pos.z - oz) / dt;
     if (sp.alive) z.yaw = tearing ? Math.atan2(z.win.out[0], z.win.out[1]) : pd < 2.5 ? Math.atan2(-pdx, -pdz) : Math.atan2(-dx, -dz);
-    if (sp.alive && pd < 1.5 && z.cd <= 0) { z.cd = 1.1; z.mesh.userData.attack = 1; emit({ t: 'dmg', to: 'shooter', amount: 10 }); }
+    if (sp.alive && pd < 1.5 && z.cd <= 0) { z.cd = 1.1; z.mesh.userData.attack = 1; emit({ t: 'dmg', to: 'shooter', who: sp.who, amount: 10 }); }
     z.mesh.position.copy(z.pos); z.mesh.rotation.y = z.yaw; animateWalk(z.mesh, z.moving, dt);
   }
 }
@@ -2200,7 +2255,7 @@ GUN_LIST.forEach(([id, cls, name]) => {
   const rank = GUN_LIST.filter(g => g[1] === cls).findIndex(g => g[0] === id), b = CLASS_STATS[cls];
   WEAPONS[id] = { ...b, cls, name, dmg: Math.round(b.dmg * (1 + rank * 0.12)), rof: b.rof * (1 - rank * 0.04), price: b.price + rank * 250 };
 });
-WEAPONS.kar98.mag = 5; WEAPONS.kar98.dmg = 160; WEAPONS.spas.auto = true; WEAPONS.spas.rof = 0.28; WEAPONS.m4lp.price = 600;
+WEAPONS.kar98.mag = 5; WEAPONS.kar98.dmg = 160; WEAPONS.spas.auto = true; WEAPONS.spas.rof = 0.28; WEAPONS.m4lp.price = 600; WEAPONS.ar15.price = 600;
 const PERKS = { hide: { name: 'IRON HIDE', desc: 'Double max health', color: '#ff4040' },
   hands: { name: 'QUICK HANDS', desc: 'Reload 40% faster', color: '#40a8ff' },
   adren: { name: 'ADRENALINE', desc: 'Fire 25% faster', color: '#50ff70' },
@@ -2293,7 +2348,7 @@ function fire() {
   for (const h of hits.values()) {
     if (h.ent.kind === 'ai') {
       const m = ai.get(h.ent.id)?.mesh; if (m) m.userData.flinch = 1;
-      emit({ t: 'aidmg', id: h.ent.id, amount: oneShotT > 0 ? 99999 : h.dmg, head: h.head, src: 'gun' });
+      emit({ t: 'aidmg', id: h.ent.id, amount: oneShotT > 0 ? 99999 : h.dmg, head: h.head, src: 'gun', by: myId() });
     } else { if (remote.mesh) remote.mesh.userData.flinch = 1; emit({ t: 'dmg', to: 'zombie', amount: h.dmg }); }
     addPts(10);
   }
@@ -2427,7 +2482,7 @@ function updateStations(dt) {
       s.t += dt; s.tick -= dt;
       if (s.tick <= 0) {
         s.tick = 0.08 + s.t * 0.06;
-        const pool = GUN_LIST.map(g => g[0]).filter(k => k !== curW && k !== 'm4lp');
+        const pool = GUN_LIST.map(g => g[0]).filter(k => k !== curW && k !== 'ar15');
         s.result = pool[Math.floor(R() * pool.length)];
         crateDisplay.clear(); const m = rigs[s.result].body.clone(true); m.scale.setScalar(2); crateDisplay.add(m);
         tone(600 + R() * 600, 0.06, 'triangle', 0.05);
@@ -2517,7 +2572,7 @@ function turretShoot(t, target) {
   send({ t: 'shot', a: from.toArray(), b: end.toArray(), w: 'turret' });
   if (hit && hit.object.userData.ent) {
     const ent = hit.object.userData.ent; blood(hit.point, 3);
-    if (ent.kind === 'ai') emit({ t: 'aidmg', id: ent.id, amount: oneShotT > 0 ? 99999 : 22, src: 'turret' });
+    if (ent.kind === 'ai') emit({ t: 'aidmg', id: ent.id, amount: oneShotT > 0 ? 99999 : 22, src: 'turret', by: myId() });
     else emit({ t: 'dmg', to: 'zombie', amount: 10 });
   } else if (hit) sparks(hit.point, 3);
 }
@@ -2558,7 +2613,7 @@ function callArty(p) {
 }
 function artyDamage(x, z) {
   const RAD = 4.8;
-  for (const a of [...ai.values()]) if (Math.hypot(a.pos.x - x, a.pos.z - z) < RAD) emit({ t: 'aidmg', id: a.id, amount: 99999, src: 'arty' });
+  for (const a of [...ai.values()]) if (Math.hypot(a.pos.x - x, a.pos.z - z) < RAD) emit({ t: 'aidmg', id: a.id, amount: 99999, src: 'arty', by: myId() });
   if (remote.role === 'zombie' && remote.alive && Math.hypot(remote.pos.x - x, remote.pos.z - z) < RAD) emit({ t: 'dmg', to: 'zombie', amount: 90 });
   if (me.alive && Math.hypot(me.pos.x - x, me.pos.z - z) < RAD) { me.hp -= 35; dmgFlash = 1; me.lastHit = 0; streak.n = 0; if (me.hp <= 0) { me.hp = 0; die(); } }
 }
@@ -2597,7 +2652,7 @@ function updateWaves(dt) {
   const cap = mode === 'solo' ? 24 : 18;
   if (waveLeft > 0 && aiSpawnT <= 0 && ai.size < cap) { spawnEdgeAI(); waveLeft--; aiSpawnT = Math.max(0.3, 1.4 - wave * 0.12); }
   if (waveLeft === 0 && ai.size === 0) {
-    if (mode === 'online' && wave >= ROUNDS_TO_WIN) { endRound('shooter'); return; }
+    if (mode === 'online' && !coop && wave >= ROUNDS_TO_WIN) { endRound('shooter'); return; }
     waveState = 'break'; breakT = 10; emit({ t: 'cleared', n: wave });
   }
 }
@@ -2635,7 +2690,7 @@ function updateMe(dt) {
       me.respawn -= dt;
       $('centerMsg').textContent = `Respawning in ${Math.ceil(me.respawn)}…`;
       if (me.respawn <= 0) { me.alive = true; me.hp = me.maxHp; spawnZombieFar(); $('centerMsg').textContent = ''; sfx.roar(0.6); }
-    } else $('centerMsg').textContent = 'You were eaten…';
+    } else $('centerMsg').textContent = coop ? 'You\'re down! Your teammate can revive you (hold E next to you) — or hang on until the next round.' : 'You were eaten…';
     return;
   }
   $('centerMsg').textContent = '';
@@ -2677,6 +2732,11 @@ function updateSystems(dt) {
   if (me.radio) { const p = aimPoint(); aimRing.visible = !!p; if (p) aimRing.position.set(p.x, 0.05, p.z); aimRing.material.opacity = 0.45 + Math.sin(clock * 8) * 0.15; }
   else aimRing.visible = false;
   // buy prompt
+  // co-op: hold E next to a downed teammate to revive them
+  const canRevive = coop && myRole === 'shooter' && me.alive && remote.role === 'shooter' && !remote.alive && Math.hypot(remote.pos.x - me.pos.x, remote.pos.z - me.pos.z) < 2;
+  if (canRevive && keys.KeyE) { reviveT += dt; if (reviveT >= 2.5) { reviveT = 0; emit({ t: 'revive', who: otherId() }); addPts(100); } }
+  else reviveT = 0;
+  if (canRevive) { $('prompt').textContent = reviveT > 0 ? `Reviving… ${Math.round(reviveT / 2.5 * 100)}%` : 'Hold E — revive your teammate'; $('prompt').classList.remove('hidden'); return; }
   // hold E at a broken window to nail boards back up (+10 points each)
   const w = myRole === 'shooter' && me.alive ? nearestWindow() : null;
   const canFix = w && w.boards < MAX_BOARDS;
@@ -2725,7 +2785,10 @@ function frame(now) {
     const before = remote.pos.clone();
     remote.pos.lerp(remote.target, Math.min(1, dt * 14));
     remote.mesh.position.copy(remote.pos); remote.mesh.rotation.y = remote.yaw;
-    remote.mesh.visible = remote.alive && phase === 'playing';
+    remote.mesh.visible = (remote.alive || (coop && remote.role === 'shooter')) && phase === 'playing';
+    // a downed co-op teammate lies on the floor
+    remote.mesh.rotation.order = 'YXZ'; remote.mesh.rotation.x = coop && !remote.alive ? -1.45 : 0;
+    if (coop && !remote.alive) remote.mesh.position.y = 0.25;
     animateWalk(remote.mesh, before.distanceTo(remote.pos) / dt, dt);
   }
 
@@ -2775,7 +2838,7 @@ function frame(now) {
 
 function drawHud() {
   $('timer').textContent = waveState === 'break' ? (wave === 0 ? 'GET READY' : `ROUND ${wave + 1} IN ${Math.max(0, Math.ceil(breakT))}`) : `ROUND ${wave}`;
-  $('roleTag').textContent = (myRole === 'zombie' ? '🧟 ALPHA ZOMBIE' : '🔫 SURVIVOR') + (waveState === 'active' ? ` · ${remaining} ZOMBIES LEFT` : '');
+  $('roleTag').textContent = (myRole === 'zombie' ? '🧟 ALPHA ZOMBIE' : coop ? '🤝 CO-OP' : '🔫 SURVIVOR') + (waveState === 'active' ? ` · ${remaining} ZOMBIES LEFT` : '');
   $('hpBar').style.width = (me.hp / me.maxHp * 100) + '%';
   $('stBar').style.width = me.stamina + '%';
   $('enemyBar').style.width = (remote.maxHp ? clamp(remote.hp / remote.maxHp, 0, 1) * 100 : 0) + '%';
@@ -2816,8 +2879,8 @@ let chosenRole = 'shooter';
 document.querySelectorAll('.role').forEach(el => el.onclick = () => {
   chosenRole = el.dataset.role; document.querySelectorAll('.role').forEach(r => r.classList.toggle('sel', r === el));
 });
-$('btnStart').onclick = () => emit({ t: 'start', hostRole: chosenRole });
-$('btnSwap').onclick = () => emit({ t: 'start', hostRole: mode === 'solo' ? 'shooter' : other(hostRole) });
+$('btnStart').onclick = () => emit(chosenRole === 'coop' ? { t: 'start', hostRole: 'shooter', coop: true } : { t: 'start', hostRole: chosenRole });
+$('btnSwap').onclick = () => emit(coop ? { t: 'start', hostRole: 'shooter', coop: true } : { t: 'start', hostRole: mode === 'solo' ? 'shooter' : other(hostRole) });
 $('btnSame').onclick = () => emit({ t: 'start', hostRole });
 $('btnMenu').onclick = toMenu;
 
@@ -2830,6 +2893,7 @@ requestAnimationFrame(frame);
 
 // hooks for automated testing
 window.__dbg = { me, ai, remote, camera, get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
+  get coop() { return coop; }, downed, die: () => { me.hp = 0; die(); },
   fire: () => { me.fireCd = 0; fire(); }, claw: clawAttack, summon, keys, menuZombies, music, startReload, corpses,
   get wave() { return wave; }, get waveState() { return waveState; }, get pts() { return pts; }, set pts(v) { pts = v; }, streak, inv, ws, get loadout() { return loadout; },
   STATIONS, useStation, giveWeapon, equip, rigs, get gunsLoaded() { return gunsLoaded; }, placeTurret, turrets, callArty, onKill, drops, spawnDrop, emit, get rampageT() { return rampageT; }, perks };
