@@ -141,6 +141,8 @@
     <details class="credits"><summary>Credits</summary>
       Zombie characters &amp; animations: Mixamo (Adobe). House materials &amp; furniture: Poly Haven (CC0).<br>
       Helicopter: "Sikorsky UH-60M Blackhawk" by Muhamad Mirza Arrafi (Sketchfab, CC BY 4.0).<br>
+      Minigun: "Low-Poly M134 Minigun" by TastyTony. Cars: "Abandoned Generic Sedan 1" by Rashad Ibrahimli, "Free Burned Police Cars" by Renafox.
+      Houses: "Abandoned House" by Sengchor, "Suburban shabby house low poly" by Simlion (all Sketchfab, CC BY 4.0).<br>
       Weapons from Sketchfab, licensed CC Attribution (CC BY / CC BY-NC):
       AR-15 — SpatialNeglect · M4A1 — bobeer · Colt M4 &amp; M249 Para — TastyTony ·
       MP5 — wisdom3D · MP5 Tactical — Daniel Zamary · Remington 870 — Andrei Milin · Ithaca 37 — 8sianDude ·
@@ -219,6 +221,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -241,7 +244,7 @@ const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
 const scene = new THREE.Scene();
 const FOG_COLOR = new THREE.Color(0x0c1119);
 scene.background = FOG_COLOR;
-scene.fog = new THREE.FogExp2(FOG_COLOR, 0.032);
+scene.fog = new THREE.FogExp2(FOG_COLOR, 0.024);
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 400);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
@@ -462,8 +465,8 @@ function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = 
   t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const S = 30;
 const boxes = [], solidMeshes = [];
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(2 * S + 80, 2 * S + 80), asphaltMat);
-asphaltMat.map.repeat.set(9.3, 9.3); asphaltMat.roughnessMap.repeat.set(9.3, 9.3);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2 * S + 220, 2 * S + 220), asphaltMat);
+asphaltMat.map.repeat.set(18.6, 18.6); asphaltMat.roughnessMap.repeat.set(18.6, 18.6);
 ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground); solidMeshes.push(ground);
 
 function shadowy(o) { o.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; }
@@ -550,6 +553,14 @@ const STATIONS = [
 ];
 fireSpots.forEach(([x, z]) => makeFire(x, z));
 lampSpots.forEach(([x, z, a]) => makeLamp(x, z, a));
+const cityBeacons = [];
+const carSlots = []; // procedural cars, swapped for real wreck models once they load
+// neighbouring houses just outside the yard walls (side: 0 north, 1 south, 2 west, 3 east; at = position along that wall)
+const NEIGHBOR_HOUSES = [
+  { side: 0, at: -14, kind: 'house2' }, { side: 0, at: 15, kind: 'house1' },
+  { side: 1, at: -15, kind: 'house1' }, { side: 1, at: 15, kind: 'house2' },
+  { side: 2, at: 4, kind: 'house2' }, { side: 3, at: -6, kind: 'house1' },
+];
 {
   const r = mulberry32(1337);
   const carColors = [0x6b1d1d, 0x1d3a5a, 0x3a3d40, 0xb0b0a8, 0x2c4a2a, 0x8a6a2a];
@@ -570,6 +581,7 @@ lampSpots.forEach(([x, z, a]) => makeLamp(x, z, a));
     } else if (t < 0.82) {
       const along = r() < .5, car = makeCar(4.2, 1.9, carColors[Math.floor(r() * carColors.length)], along ? 0 : Math.PI / 2);
       car.position.set(x, 0, z); addSolid(car, x, z, along ? 4.2 : 1.9, along ? 1.9 : 4.2);
+      carSlots.push({ car, flip: r() });
     } else {
       const n = 2 + Math.floor(r() * 2);
       for (let i = 0; i < n; i++) { const b = makeBarrel(); b.position.set(x + (i % 2) * 0.7, 0, z + (i > 1 ? 0.7 : 0)); scene.add(shadowy(b)); b.traverse(m => m.isMesh && solidMeshes.push(m)); }
@@ -583,23 +595,50 @@ for (let z = -27; z < 27; z += 3.2) {
   if (Math.abs(z) < 10) continue;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 1.6), paintMat); m.rotation.x = -Math.PI / 2; m.position.set(0, 0.012, z); m.receiveShadow = true; scene.add(m);
 }
-// skyline of buildings outside the walls
+// the city around the yard: three rings of blocks, taller toward the back, with streets between them
+const STREETS = [53, 80];   // ring roads (distance from the centre) where lamps and abandoned cars go
 {
   const r = mulberry32(99);
-  const facades = [facadeCanvases(), facadeCanvases(), facadeCanvases()].map(([c, e]) =>
-    new THREE.MeshStandardMaterial({ map: tex(c), emissiveMap: tex(e), emissive: 0xffffff, emissiveIntensity: 1.6, roughness: .9 }));
-  for (let side = 0; side < 4; side++) {
-    for (let p = -48; p < 48;) {
-      const w = 7 + r() * 9, h = 9 + r() * 22, d = 10, off = 37 + r() * 6;
+  const facades = [facadeCanvases(), facadeCanvases(), facadeCanvases(), facadeCanvases()].map(([c, e], i) =>
+    new THREE.MeshStandardMaterial({ map: tex(c), emissiveMap: tex(e), emissive: 0xffffff, emissiveIntensity: 1.6, roughness: .9, color: [0xffffff, 0xd8d0c4, 0xb8c0c8, 0xe8d8c8][i] }));
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: .95 });
+  const byMat = facades.map(() => []), roofs = [], beacons = [];
+  const RINGS = [
+    { off: 37, jitter: 6, d: 10, hMin: 9, hMax: 31, span: 50, gaps: true },
+    { off: 64, jitter: 5, d: 12, hMin: 16, hMax: 50, span: 80 },
+    { off: 92, jitter: 9, d: 15, hMin: 26, hMax: 90, span: 110 },
+  ];
+  for (const ring of RINGS) for (let side = 0; side < 4; side++) {
+    for (let p = -ring.span; p < ring.span;) {
+      const w = 7 + r() * 10, d = ring.d + r() * 4, off = ring.off + r() * ring.jitter, c = p + w / 2;
+      let h = ring.hMin + r() * (ring.hMax - ring.hMin); if (r() < 0.12) h *= 1.5; // the odd tower
+      p += w + 0.6 + r() * 2.5;
+      if (ring.gaps && NEIGHBOR_HOUSES.some(n => n.side === side && Math.abs(n.at - c) < w / 2 + 6)) continue; // leave room for a house
       const geo = boxUV(new THREE.BoxGeometry(w, h, d), w, h, d, 16);
-      const m = new THREE.Mesh(geo, facades[Math.floor(r() * 3)]);
-      const c = p + w / 2;
-      if (side === 0) m.position.set(c, h / 2, -off); else if (side === 1) m.position.set(c, h / 2, off);
-      else if (side === 2) { m.position.set(-off, h / 2, c); m.rotation.y = Math.PI / 2; } else { m.position.set(off, h / 2, c); m.rotation.y = Math.PI / 2; }
-      m.receiveShadow = true; scene.add(m);
-      p += w + 0.5 + r() * 2;
+      const rot = side >= 2 ? Math.PI / 2 : 0;
+      const pos = side === 0 ? [c, -off] : side === 1 ? [c, off] : side === 2 ? [-off, c] : [off, c];
+      geo.rotateY(rot); geo.translate(pos[0], h / 2, pos[1]);
+      byMat[Math.floor(r() * facades.length)].push(geo);
+      // rooftop clutter: a water tank / AC block, and a red aircraft light on tall ones
+      if (r() < 0.6) { const s = 1.5 + r() * 2.5, rg = new THREE.BoxGeometry(s, s * 0.8, s); rg.translate(pos[0] + (r() - .5) * w * .5, h + s * 0.4, pos[1] + (r() - .5) * 3); roofs.push(rg); }
+      if (h > 45) beacons.push([pos[0], h + 0.6, pos[1]]);
     }
   }
+  byMat.forEach((list, i) => { if (!list.length) return; const m = new THREE.Mesh(mergeGeometries(list), facades[i]); m.receiveShadow = true; scene.add(m); });
+  if (roofs.length) scene.add(new THREE.Mesh(mergeGeometries(roofs), roofMat));
+  for (const [x, y, z] of beacons) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    s.material.color.setRGB(3, 0.2, 0.15); s.scale.setScalar(2.2); s.position.set(x, y, z); scene.add(s); cityBeacons.push(s);
+  }
+  // street lamps along the ring roads (glow only, no real lights, so phones stay fast)
+  const poles = [];
+  for (const off of STREETS) for (let side = 0; side < 4; side++) for (let p = -off + 6; p < off - 4; p += 14) {
+    const [x, z] = side === 0 ? [p, -off] : side === 1 ? [p, off] : side === 2 ? [-off, p] : [off, p];
+    const g = new THREE.CylinderGeometry(0.08, 0.12, 6, 6); g.translate(x, 3, z); poles.push(g);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    s.material.color.setRGB(1.6, 0.95, 0.45); s.scale.setScalar(3); s.position.set(x, 6.1, z); scene.add(s);
+  }
+  scene.add(new THREE.Mesh(mergeGeometries(poles), metalMat));
 }
 // rain
 const RAIN = IS_TOUCH ? 900 : 2600, rainPos = new Float32Array(RAIN * 6), rainGeo = new THREE.BufferGeometry();
@@ -630,6 +669,7 @@ function updateWorldFx(dt, t) {
       p.s.material.color.setRGB(4, 1.2 + (1 - k) * 1.5, 0.3 * (1 - k));
     }
   }
+  cityBeacons.forEach((s, i) => { s.visible = Math.sin(t * 2.2 + i * 1.7) > 0.2; });
   for (const h of houseLights) if (h.flicker) { const on = Math.sin(t * 5.3) + Math.sin(t * 17.1) > -0.9 || R() < .05; h.l.intensity = on ? 9 : 0.3; h.bulbMat.emissiveIntensity = on ? 5 : 0.1; }
   const fl = lamps[1];
   if (fl) { const on = Math.sin(t * 7) + Math.sin(t * 23.3) > -0.6 || R() < .1; fl.light.intensity = on ? fl.base : 2; fl.bulbMat.emissiveIntensity = on ? 6 : 0.2; fl.cone.visible = on; }
@@ -820,6 +860,85 @@ for (const [name, x, z, rot] of FURNITURE) {
     navDirty = true;
   }, undefined, () => {});
 }
+
+// ---- real wrecked cars + neighbour houses (Sketchfab models) ----
+// bake a model into one mesh per material (fewer draw calls on phones)
+function bakeMerged(root, filter) {
+  root.updateMatrixWorld(true);
+  const byMat = new Map();
+  root.traverse(m => {
+    if (!m.isMesh || (filter && !filter(m))) return;
+    const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const list = byMat.get(m.material) || []; list.push(g); byMat.set(m.material, list);
+  });
+  const out = new THREE.Group();
+  for (const [mat, list] of byMat) {
+    mat.envMapIntensity = 0.35;
+    let merged = null; try { merged = list.length > 1 ? mergeGeometries(list.map(g => g.index ? g.toNonIndexed() : g)) : list[0]; } catch (e) {}
+    if (merged) out.add(new THREE.Mesh(merged, mat)); else list.forEach(g => out.add(new THREE.Mesh(g, mat)));
+  }
+  return out;
+}
+// scale so the longest horizontal side (or the height) is `size`, centre it and stand it on the ground
+function fitModel(g, size, byHeight) {
+  const bb = new THREE.Box3().setFromObject(g), s = bb.getSize(new THREE.Vector3());
+  const k = size / (byHeight ? s.y : Math.max(s.x, s.z));
+  const c = bb.getCenter(new THREE.Vector3());
+  g.children.forEach(m => { m.geometry.translate(-c.x, -bb.min.y, -c.z); m.geometry.scale(k, k, k); m.geometry.computeBoundingSphere(); });
+  return g;
+}
+const carTemplates = [];
+function swapCars() {
+  if (carTemplates.length < 3) return;
+  carSlots.forEach((slot, i) => {
+    const { car } = slot;
+    const old = new Set(); car.traverse(m => m.isMesh && old.add(m));
+    for (let i = solidMeshes.length - 1; i >= 0; i--) if (old.has(solidMeshes[i])) solidMeshes.splice(i, 1);
+    car.clear();
+    const m = carTemplates[i % 3].clone(); m.rotation.y = (slot.flip * 10 % 1 - 0.5) * 0.25 + (slot.flip > 0.25 ? Math.PI : 0);
+    car.add(shadowy(m)); m.traverse(o => o.isMesh && solidMeshes.push(o));
+  });
+  // abandoned cars scattered along the city streets
+  const r = mulberry32(4242);
+  for (const off of STREETS) for (let side = 0; side < 4; side++) for (let p = -off + 8; p < off - 8; p += 9 + r() * 14) {
+    if (r() < 0.45) continue;
+    const m = carTemplates[Math.floor(r() * 3)].clone(), lane = (r() - .5) * 3;
+    const along = side < 2 ? 0 : Math.PI / 2;
+    if (side === 0) m.position.set(p, 0, -off + lane); else if (side === 1) m.position.set(p, 0, off + lane);
+    else if (side === 2) m.position.set(-off + lane, 0, p); else m.position.set(off + lane, 0, p);
+    m.rotation.y = along + (r() < .5 ? Math.PI : 0) + (r() - .5) * 0.6;
+    m.traverse(o => { if (o.isMesh) o.receiveShadow = true; }); scene.add(m);
+  }
+}
+gltfLoader.load('assets/vehicles/car.glb', gl => {
+  const g = fitModel(bakeMerged(gl.scene), 4.4); g.children.forEach(m => m.geometry.rotateY(Math.PI / 2)); // its length runs along z; ours along x
+  carTemplates[0] = g; swapCars();
+}, undefined, () => {});
+gltfLoader.load('assets/vehicles/copcars.glb', gl => {
+  for (const [i, key] of [[1, 'Object004'], [2, 'Object005']]) {
+    const g = fitModel(bakeMerged(gl.scene, m => m.name.startsWith(key)), 4.9); g.children.forEach(m => m.geometry.rotateY(Math.PI / 2));
+    carTemplates[i] = g;
+  }
+  swapCars();
+}, undefined, () => {});
+for (const kind of ['house1', 'house2']) gltfLoader.load(`assets/vehicles/${kind}.glb`, gl => {
+  const tpl = fitModel(bakeMerged(gl.scene), kind === 'house2' ? 8.5 : 5.8, true);
+  for (const n of NEIGHBOR_HOUSES) {
+    if (n.kind !== kind) continue;
+    const h = tpl.clone(), off = kind === 'house2' ? 35.2 : 38.5;
+    if (n.side === 0) { h.position.set(n.at, 0, -off); h.rotation.y = 0; }
+    else if (n.side === 1) { h.position.set(n.at, 0, off); h.rotation.y = Math.PI; }
+    else if (n.side === 2) { h.position.set(-off, 0, n.at); h.rotation.y = Math.PI / 2; }
+    else { h.position.set(off, 0, n.at); h.rotation.y = -Math.PI / 2; }
+    h.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
+    scene.add(h);
+    // a dim porch light so the house reads at night (local +z faces the yard)
+    const lp = new THREE.Vector3(0, 4.2, 5.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), h.rotation.y).add(h.position);
+    const l = new THREE.PointLight(kind === 'house2' ? 0xffb066 : 0xff8a40, 22, 16, 1.4); l.position.copy(lp); scene.add(l);
+  }
+}, undefined, () => {});
 
 function collide(pos, r, who = 'player') {
   for (const b of boxes) {
@@ -2805,6 +2924,41 @@ const heliVM = new THREE.Group();
   fl.material.color.setRGB(6, 4, 2); fl.scale.setScalar(0.3); fl.position.set(0, -0.16, -1.15); fl.visible = false; heliVM.add(fl); heliVM.userData.flash = fl;
   heliVM.position.set(0.16, -0.1, 0.05); heliVM.scale.setScalar(0.75); // sit low and to the right like a door gun
   heliVM.visible = false; camera.add(heliVM);
+  // real M134 model replaces the simple one; its barrel cluster spins on its own
+  gltfLoader.load('assets/vehicles/minigun.glb', gl => {
+    const src = gl.scene; src.updateMatrixWorld(true);
+    const parts = []; // [geometry in model space, material, name]
+    src.traverse(m => {
+      if (!m.isMesh) return;
+      const mat = m.material; mat.envMap = envTex; mat.envMapIntensity = 1.1; if (mat.metalness !== undefined) mat.metalness = Math.max(mat.metalness, 0.6);
+      parts.push([m.geometry.clone().applyMatrix4(m.matrixWorld), mat, m.name]);
+    });
+    const boxOf = list => { const b = new THREE.Box3(); list.forEach(([g]) => { g.computeBoundingBox(); b.union(g.boundingBox); }); return b; };
+    const all = boxOf(parts), size = all.getSize(new THREE.Vector3()), ctr = all.getCenter(new THREE.Vector3());
+    const barrelParts = parts.filter(p => p[2] === 'Object_21'), ammo = parts.filter(p => p[2] === 'Object_23');
+    const bc = boxOf(barrelParts.length ? barrelParts : parts).getCenter(new THREE.Vector3());
+    const ac = ammo.length ? boxOf(ammo).getCenter(new THREE.Vector3()) : bc.clone().setY(bc.y - 1);
+    const axes = [0, 1, 2].sort((a, b) => size.getComponent(b) - size.getComponent(a));
+    const unit = i => new THREE.Vector3().setComponent(i, 1);
+    // forward = long axis pointing toward the barrels; up = next axis pointing away from the ammo box
+    const f = unit(axes[0]).multiplyScalar(Math.sign(bc.getComponent(axes[0]) - ctr.getComponent(axes[0])) || 1);
+    const u = unit(axes[1]).multiplyScalar(-Math.sign(ac.getComponent(axes[1]) - bc.getComponent(axes[1])) || 1);
+    const rgt = new THREE.Vector3().crossVectors(f, u);
+    const s = 1.0 / size.getComponent(axes[0]), gunY = -0.21;
+    // rows map model space -> gun space (x right, y up, -z forward), centred on the barrel axis, scaled to 1 m long
+    const M = new THREE.Matrix4().set(rgt.x, rgt.y, rgt.z, 0, u.x, u.y, u.z, 0, -f.x, -f.y, -f.z, 0, 0, 0, 0, 1)
+      .multiply(new THREE.Matrix4().makeTranslation(-bc.x, -bc.y, -bc.z)).premultiply(new THREE.Matrix4().makeScale(s, s, s));
+    const model = new THREE.Group(), spin = new THREE.Group(); model.add(spin);
+    for (const [g, mat, name] of parts) { g.applyMatrix4(M); g.computeBoundingSphere(); (name === 'Object_21' ? spin : model).add(new THREE.Mesh(g, mat)); }
+    const gb = boxOf(parts); // now in gun space
+    model.position.set(0, gunY, -0.3 - gb.max.z);   // back end 0.3 m in front of the eye
+    heliVM.userData.flash.position.set(0, gunY, -0.3 - gb.max.z + gb.min.z - 0.05);
+    // keep the gloves and muzzle flash, drop the simple gun parts
+    [...heliVM.children].forEach(c => { if (c !== heliVM.userData.flash && c.material !== handGlove) heliVM.remove(c); });
+    heliVM.children.filter(c => c.material === handGlove).forEach((g, i) => g.position.set(i ? 0.1 : -0.1, gunY + 0.12, -0.33));
+    heliVM.add(model);
+    heliVM.userData.barrels = spin; // spins around z = the barrel axis
+  }, undefined, () => {});
 }
 let rotorSnd = null;
 function rotorSound(on) {
@@ -3124,6 +3278,7 @@ function frame(now) {
 
   if (phase === 'playing') drawHud();
   if (IS_TOUCH) $('touchUI').classList.toggle('hidden', phase !== 'playing');
+  if (window.__peek) { camera.position.fromArray(window.__peek[0]); camera.lookAt(...window.__peek[1]); camera.updateMatrixWorld(true); } // debug camera
   composer.render();
   requestAnimationFrame(frame);
 }
@@ -3184,7 +3339,7 @@ loadZombieAssets().catch(e => { console.warn('zombie models failed to load', e);
 requestAnimationFrame(frame);
 
 // hooks for automated testing
-window.__dbg = { me, ai, remote, camera, scene, heliWorld,get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
+window.__dbg = { me, ai, remote, camera, scene, heliWorld, heliVM, carSlots, get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
   get coop() { return coop; }, downed, get introT() { return introT; }, set introT(v) { introT = v; }, startHeli, inv, die: () => { me.hp = 0; die(); },
   fire: () => { me.fireCd = 0; fire(); }, claw: clawAttack, summon, keys, menuZombies, music, startReload, corpses,
   get wave() { return wave; }, get waveState() { return waveState; }, get pts() { return pts; }, set pts(v) { pts = v; }, streak, inv, ws, get loadout() { return loadout; },
