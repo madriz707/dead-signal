@@ -131,7 +131,10 @@
       <div><button class="alt back">Back</button></div>
     </div>
     <div class="status" id="status"></div>
-    <div class="status" id="loadMsg" style="color:#c4ff7a">Loading realistic zombies…</div>
+    <div class="status" id="loadMsg" style="color:#c4ff7a">Loading the game… 0%</div>
+    <div id="loadBarWrap" style="height:7px;background:#1c1f24;border-radius:4px;margin:4px auto 0;max-width:340px;overflow:hidden">
+      <div id="loadBar" style="height:100%;width:0;background:linear-gradient(90deg,#7fcf3a,#c4ff7a);transition:width .25s"></div></div>
+    <button id="btnSkipLoad" class="alt hidden" style="margin-top:8px;font-size:13px;padding:6px 14px">Start without waiting</button>
     <div class="help">
       <b>Survivor:</b> WASD move · Shift sprint · Space jump · Click shoot · R reload · survive 3:00<br>
       <b>Zombie:</b> WASD move · Shift sprint (faster) · Click claw · Q summon horde · kill the survivor<br>
@@ -222,6 +225,35 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// ---- loading screen: every model, gun and texture finishes downloading before a match can start ----
+// all three.js loaders report to DefaultLoadingManager; `hold` covers gaps between chained loads and retries
+const LOAD = { total: 0, done: 0, hold: 0, ready: false, idleSince: 0, t0: performance.now() };
+THREE.DefaultLoadingManager.onStart = (u, l, t) => { LOAD.done = l; LOAD.total = t; };
+THREE.DefaultLoadingManager.onProgress = (u, l, t) => { LOAD.done = l; LOAD.total = t; };
+THREE.DefaultLoadingManager.onError = u => console.warn('asset failed to load', u);
+const holdLoad = () => { LOAD.hold++; }, releaseLoad = () => { LOAD.hold = Math.max(0, LOAD.hold - 1); };
+const START_BTNS = ['btnHost', 'btnJoinShow', 'btnSolo'];
+const byId = id => document.getElementById(id);
+START_BTNS.forEach(id => { byId(id).disabled = true; });
+function finishLoading(early) {
+  if (LOAD.ready) return;
+  LOAD.ready = true; clearInterval(loadTimer);
+  START_BTNS.forEach(id => { byId(id).disabled = false; });
+  byId('btnSkipLoad').classList.add('hidden');
+  byId('loadMsg').textContent = early ? 'Starting before everything loaded: some models may pop in' : 'Ready! Everything is loaded';
+  if (!early) { byId('loadBar').style.width = '100%'; setTimeout(() => { byId('loadMsg').textContent = ''; byId('loadBarWrap').style.display = 'none'; }, 2500); }
+}
+byId('btnSkipLoad').onclick = () => finishLoading(true);
+const loadTimer = setInterval(() => {
+  const now = performance.now(), busy = LOAD.hold > 0 || LOAD.total === 0 || LOAD.done < LOAD.total;
+  if (busy) LOAD.idleSince = now;
+  else if (now - LOAD.idleSince > 900) return finishLoading(false); // idle long enough: nothing else is queued
+  const pct = LOAD.total ? Math.min(99, Math.floor(LOAD.done / LOAD.total * 100)) : 0;
+  byId('loadMsg').textContent = `Loading the game… ${pct}%  (${LOAD.done}/${LOAD.total} files)`;
+  byId('loadBar').style.width = pct + '%';
+  if (now - LOAD.t0 > 45000) byId('btnSkipLoad').classList.remove('hidden');
+}, 200);
 
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -906,9 +938,11 @@ function navStep(x, z) {
 const gltfLoader = new GLTFLoader();
 // load a .glb, retrying a few times with a fresh request if the download gets cut off (weak phone signal)
 function loadGLB(url, cb, tries = 4) {
-  gltfLoader.load(url, g => { try { cb(g); } catch (e) { console.error('model setup failed', url, e); } }, undefined, e => {
+  holdLoad(); // keeps the loading screen up until this model is built (or has given up)
+  gltfLoader.load(url, g => { try { cb(g); } catch (e) { console.error('model setup failed', url, e); } releaseLoad(); }, undefined, e => {
     console.warn('model load failed, retrying', url, e && e.message);
-    if (tries > 1) setTimeout(() => loadGLB(url.split('?')[0] + '?retry=' + tries, cb, tries - 1), 2000);
+    if (tries > 1) setTimeout(() => { loadGLB(url.split('?')[0] + '?retry=' + tries, cb, tries - 1); releaseLoad(); }, 2000);
+    else releaseLoad();
   });
 }
 const FURNITURE = [
@@ -1321,7 +1355,7 @@ function stripRoot(clip, keepMove) {
 async function loadZombieAssets() {
   const fbx = new FBXLoader(), load = url => new Promise((res, rej) => fbx.load(url, res, undefined, rej));
   const names = ['girl', 'cop', 'soldier', 'alpha'];
-  let done = 0; const tick = () => { done++; const el = $('loadMsg'); if (el) el.textContent = done < 15 ? `Loading realistic zombies… ${Math.round(done / 15 * 100)}%` : ''; };
+  const tick = () => {}; // progress shows on the main loading bar
   const chars = await Promise.all(names.map(n => load(`models/chars/${n}.fbx`).then(o => (tick(), o), e => (tick(), console.warn('could not load', n, e.message), null))));
   if (!chars[3]) chars[3] = chars[1] && SkeletonUtils.clone(chars[1]); // Alpha falls back to a big cop zombie
   chars.forEach((o, i) => {
@@ -3509,7 +3543,8 @@ $('btnMenu').onclick = toMenu;
 for (const [x, z] of [[-4, 6], [5, -3], [2, 8], [-1, -6]]) { const m = makeZombie('walker', 1000 + x * 7 + z * 3); m.position.set(x, 0, z); m.rotation.y = R() * 6; m.userData.menu = true; scene.add(m); }
 const menuZombies = scene.children.filter(o => o.userData.menu);
 for (const m of menuZombies) m.position.x += 12, m.position.z += 12; // stand in the yard, not inside the house
-loadZombieAssets().catch(e => { console.warn('zombie models failed to load', e); const el = $('loadMsg'); if (el) el.textContent = ''; });
+holdLoad();
+loadZombieAssets().catch(e => { console.warn('zombie models failed to load', e); }).finally(releaseLoad);
 requestAnimationFrame(frame);
 
 // hooks for automated testing
