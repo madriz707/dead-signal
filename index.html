@@ -140,6 +140,7 @@
     <div class="soundHint">🔊 Click anywhere to turn on sound · M turns music on/off</div>
     <details class="credits"><summary>Credits</summary>
       Zombie characters &amp; animations: Mixamo (Adobe). House materials &amp; furniture: Poly Haven (CC0).<br>
+      Helicopter: "Sikorsky UH-60M Blackhawk" by Muhamad Mirza Arrafi (Sketchfab, CC BY 4.0).<br>
       Weapons from Sketchfab, licensed CC Attribution (CC BY / CC BY-NC):
       AR-15 — SpatialNeglect · M4A1 — bobeer · Colt M4 &amp; M249 Para — TastyTony ·
       MP5 — wisdom3D · MP5 Tactical — Daniel Zamary · Remington 870 — Andrei Milin · Ithaca 37 — 8sianDude ·
@@ -2700,6 +2701,35 @@ function makeHeli() {
   return g;
 }
 const heliWorld = makeHeli();                          // the helicopter other players see
+// swap in the real UH-60 Black Hawk model when it loads; its rotor blades are split out so they can spin
+gltfLoader.load('assets/vehicles/heli.glb', gl => {
+  const S = 4.5, src = gl.scene; src.updateMatrixWorld(true);
+  const model = new THREE.Group(); model.rotation.y = Math.PI; model.scale.setScalar(S); // model nose is +z, ours is -z
+  const mainHub = new THREE.Vector3(0, 0.14, 0.24), tailHub = new THREE.Vector3(-0.036, 0.16, -1.08);
+  const mainR = new THREE.Group(), tailR = new THREE.Group(); mainR.position.copy(mainHub); tailR.position.copy(tailHub); model.add(mainR, tailR);
+  src.traverse(m => {
+    if (!m.isMesh) return;
+    const geo = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    if (m.material.map) m.material.envMapIntensity = 0.6;
+    if (m.name !== 'Object_6') { model.add(new THREE.Mesh(geo, m.material)); return; }
+    // blades mesh: tail rotor (far back), main rotor (top), everything else static
+    const p = geo.attributes.position, idx = geo.index, parts = { main: [], tail: [], rest: [] };
+    for (let t = 0; t < idx.count; t += 3) {
+      const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+      const cz = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3, cy = (p.getY(a) + p.getY(b) + p.getY(c)) / 3;
+      (cz < -0.9 ? parts.tail : cy >= 0.1 ? parts.main : parts.rest).push(a, b, c);
+    }
+    const sub = (list, hub) => { const g2 = geo.clone(); g2.setIndex(list); if (hub) g2.translate(-hub.x, -hub.y, -hub.z); return new THREE.Mesh(g2, m.material); };
+    mainR.add(sub(parts.main, mainHub)); tailR.add(sub(parts.tail, tailHub)); model.add(sub(parts.rest));
+  });
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(1.0, 32), new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: .15, side: THREE.DoubleSide, depthWrite: false }));
+  disc.rotation.x = -Math.PI / 2; mainR.add(disc);
+  shadowy(model);
+  const keep = heliWorld.userData.beacon;
+  [...heliWorld.children].forEach(c => { if (c !== keep) heliWorld.remove(c); });
+  heliWorld.add(model); keep.position.set(0, -1.3, 2.5);
+  heliWorld.userData.rotor = mainR; heliWorld.userData.tailRotor = tailR; heliWorld.userData.real = true;
+}, undefined, () => {});
 // the inside of the chopper the gunners ride in: cabin, bench, bulkhead and a cockpit with pilots and glowing instruments
 function makeCabin() {
   const g = new THREE.Group();
@@ -3154,7 +3184,7 @@ loadZombieAssets().catch(e => { console.warn('zombie models failed to load', e);
 requestAnimationFrame(frame);
 
 // hooks for automated testing
-window.__dbg = { me, ai, remote, camera, get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
+window.__dbg = { me, ai, remote, camera, scene, heliWorld,get phase() { return phase; }, get myRole() { return myRole; }, get kills() { return kills; },
   get coop() { return coop; }, downed, get introT() { return introT; }, set introT(v) { introT = v; }, startHeli, inv, die: () => { me.hp = 0; die(); },
   fire: () => { me.fireCd = 0; fire(); }, claw: clawAttack, summon, keys, menuZombies, music, startReload, corpses,
   get wave() { return wave; }, get waveState() { return waveState; }, get pts() { return pts; }, set pts(v) { pts = v; }, streak, inv, ws, get loadout() { return loadout; },
