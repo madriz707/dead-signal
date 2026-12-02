@@ -590,10 +590,65 @@ const NEIGHBOR_HOUSES = [
     placed++;
   }
 }
-// painted road markings
-for (let z = -27; z < 27; z += 3.2) {
-  if (Math.abs(z) < 10) continue;
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 1.6), paintMat); m.rotation.x = -Math.PI / 2; m.position.set(0, 0.012, z); m.receiveShadow = true; scene.add(m);
+// ---- streets: the house sits on a dirt lot, ringed by sidewalk, a two-lane road, and more sidewalk along the walls ----
+const LOT = { x: 13, z: 11 }; // half-size of the dirt lot around the house
+{
+  const lists = { side: [], curb: [], yellow: [], white: [] };
+  // flat strip from (x0,z0) to (x1,z1), UVs in world metres / 3 so textures stay to scale
+  const strip = (list, x0, z0, x1, z1, y) => {
+    const w = Math.abs(x1 - x0), d = Math.abs(z1 - z0); if (w < 0.01 || d < 0.01) return;
+    const g = new THREE.PlaneGeometry(w, d); g.rotateX(-Math.PI / 2); g.translate((x0 + x1) / 2, y, (z0 + z1) / 2);
+    const p = g.attributes.position, uv = g.attributes.uv; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 3, p.getZ(i) / 3);
+    list.push(g);
+  };
+  // rectangular band between half-sizes (ix,iz) and (ox,oz)
+  const band = (list, ix, iz, ox, oz, y) => {
+    strip(list, -ox, -oz, ox, -iz, y); strip(list, -ox, iz, ox, oz, y);
+    strip(list, -ox, -iz, -ix, iz, y); strip(list, ix, -iz, ox, iz, y);
+  };
+  // a line along a rectangle of half-size (hx,hz): solid, or dashed (dash, gap)
+  const rectLine = (list, hx, hz, w, y, dash, gap) => {
+    const seg = (a0, a1, fixed, alongX) => {
+      for (let a = a0; a < a1; a += dash ? dash + gap : a1 - a0) {
+        const b = dash ? Math.min(a + dash, a1) : a1;
+        alongX ? strip(list, a, fixed - w / 2, b, fixed + w / 2, y) : strip(list, fixed - w / 2, a, fixed + w / 2, b, y);
+      }
+    };
+    seg(-hx, hx, -hz, true); seg(-hx, hx, hz, true); seg(-hz, hz, -hx, false); seg(-hz, hz, hx, false);
+  };
+  const SW = 2.4, WALL_SW = 2.2, roadIn = { x: LOT.x + SW, z: LOT.z + SW }, roadOut = S - 0.5 - WALL_SW;
+  // inside the yard
+  band(lists.side, LOT.x, LOT.z, roadIn.x, roadIn.z, 0.012);                      // sidewalk round the lot
+  band(lists.side, roadOut, roadOut, S - 0.5, S - 0.5, 0.012);                     // sidewalk along the walls
+  rectLine(lists.curb, roadIn.x + 0.08, roadIn.z + 0.08, 0.16, 0.02);              // curbs
+  rectLine(lists.curb, roadOut - 0.08, roadOut - 0.08, 0.16, 0.02);
+  const midX = (roadIn.x + roadOut) / 2, midZ = (roadIn.z + roadOut) / 2;
+  rectLine(lists.yellow, midX, midZ, 0.14, 0.018, 2.4, 2.2);                     // dashed centre line
+  rectLine(lists.white, roadIn.x + 0.5, roadIn.z + 0.5, 0.12, 0.018);              // edge lines
+  rectLine(lists.white, roadOut - 0.5, roadOut - 0.5, 0.12, 0.018);
+  // zebra crossings to the front and back door paths and on the sides
+  for (const [ax, sgn] of [['z', 1], ['z', -1], ['x', 1], ['x', -1]]) {
+    const a0 = (ax === 'z' ? roadIn.z : roadIn.x) + 0.7, a1 = roadOut - 0.7;
+    for (let k = -2.4; k <= 2.4; k += 0.8) {
+      if (ax === 'z') strip(lists.white, k - 0.25, sgn * a0, k + 0.25, sgn * a1, 0.019);
+      else strip(lists.white, sgn * a0, k - 0.25, sgn * a1, k + 0.25, 0.019);
+    }
+  }
+  // outside the walls: sidewalk hugging the wall, and the ring streets with their markings
+  band(lists.side, S + 0.5, S + 0.5, S + 3, S + 3, 0.012);
+  rectLine(lists.curb, S + 3.08, S + 3.08, 0.16, 0.02);
+  for (const off of [53, 80]) {
+    rectLine(lists.yellow, off, off, 0.14, 0.018, 2.4, 2.2);
+    rectLine(lists.white, off - 4.5, off - 4.5, 0.12, 0.018); rectLine(lists.white, off + 4.5, off + 4.5, 0.12, 0.018);
+    band(lists.side, off + 5.2, off + 5.2, off + 7.5, off + 7.5, 0.012); band(lists.side, off - 7.5, off - 7.5, off - 5.2, off - 5.2, 0.012);
+  }
+  const mats = {
+    side: concreteMat.clone(), curb: new THREE.MeshStandardMaterial({ color: 0x8a8a84, roughness: .9 }),
+    yellow: new THREE.MeshStandardMaterial({ color: 0xc9a52a, roughness: .75 }), white: new THREE.MeshStandardMaterial({ color: 0xc8c8c0, roughness: .75 }),
+  };
+  mats.side.bumpMap = null; mats.side.color = new THREE.Color(0xb0aea8);
+  Object.values(mats).forEach((m, i) => { m.polygonOffset = true; m.polygonOffsetFactor = -1 - i; m.polygonOffsetUnits = -2 - i * 2; });
+  for (const k in lists) if (lists[k].length) { const m = new THREE.Mesh(mergeGeometries(lists[k]), mats[k]); m.receiveShadow = true; scene.add(m); }
 }
 // the city around the yard: three rings of blocks, taller toward the back, with streets between them
 const STREETS = [53, 80];   // ring roads (distance from the centre) where lamps and abandoned cars go
@@ -604,7 +659,7 @@ const STREETS = [53, 80];   // ring roads (distance from the centre) where lamps
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: .95 });
   const byMat = facades.map(() => []), roofs = [], beacons = [];
   const RINGS = [
-    { off: 37, jitter: 6, d: 10, hMin: 9, hMax: 31, span: 50, gaps: true },
+    { off: 37, jitter: 6, d: 10, hMin: 8, hMax: 22, span: 50, gaps: true },
     { off: 64, jitter: 5, d: 12, hMin: 16, hMax: 50, span: 80 },
     { off: 92, jitter: 9, d: 15, hMin: 26, hMax: 90, span: 110 },
   ];
@@ -670,6 +725,7 @@ function updateWorldFx(dt, t) {
     }
   }
   cityBeacons.forEach((s, i) => { s.visible = Math.sin(t * 2.2 + i * 1.7) > 0.2; });
+  updateAmbientHelis(dt, t);
   for (const h of houseLights) if (h.flicker) { const on = Math.sin(t * 5.3) + Math.sin(t * 17.1) > -0.9 || R() < .05; h.l.intensity = on ? 9 : 0.3; h.bulbMat.emissiveIntensity = on ? 5 : 0.1; }
   const fl = lamps[1];
   if (fl) { const on = Math.sin(t * 7) + Math.sin(t * 23.3) > -0.6 || R() < .1; fl.light.intensity = on ? fl.base : 2; fl.bulbMat.emissiveIntensity = on ? 6 : 0.2; fl.cone.visible = on; }
@@ -683,9 +739,13 @@ function pbr(name, extra = {}) {
 }
 const HOUSE = { x0: -9, x1: 9, z0: -7, z1: 7, h: 3 };
 function inHouse(x, z) { return x > HOUSE.x0 && x < HOUSE.x1 && z > HOUSE.z0 && z < HOUSE.z1; }
-const yardMat = pbr('forest_floor');
-ground.material = yardMat;
-ground.geometry.attributes.uv.array.forEach((v, i, a) => a[i] = v * 35); ground.geometry.attributes.uv.needsUpdate = true;
+const yardMat = pbr('forest_floor', { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+// the ground is asphalt street; only the lot around the house is dirt and leaves
+{
+  const lot = new THREE.Mesh(new THREE.PlaneGeometry(LOT.x * 2, LOT.z * 2), yardMat);
+  lot.geometry.attributes.uv.array.forEach((v, i, a) => a[i] = v * (i % 2 ? LOT.z : LOT.x) * 2 / 4); lot.geometry.attributes.uv.needsUpdate = true;
+  lot.rotation.x = -Math.PI / 2; lot.position.y = 0.008; lot.receiveShadow = true; scene.add(lot);
+}
 const sidingMat = pbr('weathered_plank_siding'), wallpaperMat = pbr('decrepit_wallpaper'), paintedMat = pbr('peeling_painted_wall');
 const floorMat = pbr('old_wood_floor'), ceilMat = pbr('roof_planks'), plyMat = pbr('plywood');
 const trimMat = new THREE.MeshStandardMaterial({ color: 0x3a2a1c, roughness: .8 });
@@ -2848,7 +2908,114 @@ gltfLoader.load('assets/vehicles/heli.glb', gl => {
   [...heliWorld.children].forEach(c => { if (c !== keep) heliWorld.remove(c); });
   heliWorld.add(model); keep.position.set(0, -1.3, 2.5);
   heliWorld.userData.rotor = mainR; heliWorld.userData.tailRotor = tailR; heliWorld.userData.real = true;
+  mainR.name = 'mainRotor'; tailR.name = 'tailRotor';
+  setupAmbientHelis(model);
 }, undefined, () => {});
+// ---- the apocalypse outside: hordes shambling through the city streets, Black Hawks circling and gunning them down ----
+const HORDE_N = IS_TOUCH ? 90 : 160;
+const horde = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.28, 1.0, 3, 6).translate(0, 0.78, 0),
+  new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1 }), HORDE_N);
+horde.frustumCulled = false; scene.add(horde);
+const hordeState = [];
+function hordeSpot() { // a random spot on one of the city streets
+  const off = [53, 80][R() < .55 ? 0 : 1] + (R() - .5) * 7, a = (R() * 2 - 1) * off, side = Math.floor(R() * 4);
+  return side === 0 ? [a, -off] : side === 1 ? [a, off] : side === 2 ? [-off, a] : [off, a];
+}
+for (let i = 0; i < HORDE_N; i++) { const [x, z] = hordeSpot(); hordeState.push({ x, z, yaw: R() * 7, sp: 0.4 + R() * 0.6, dead: 0, ph: R() * 7 }); }
+const _hm = new THREE.Matrix4(), _hq = new THREE.Quaternion(), _he = new THREE.Euler(), _hs = new THREE.Vector3(1, 1, 1), _hp = new THREE.Vector3();
+function updateHorde(dt, t) {
+  hordeState.forEach((h, i) => {
+    if (h.dead > 0) { h.dead -= dt; if (h.dead <= 0) { [h.x, h.z] = hordeSpot(); } }
+    else {
+      h.yaw += (Math.sin(t * 0.3 + h.ph) * 0.4) * dt;
+      h.x += Math.sin(h.yaw) * h.sp * dt; h.z += Math.cos(h.yaw) * h.sp * dt;
+      const r = Math.max(Math.abs(h.x), Math.abs(h.z)); // stay in the street they spawned on
+      if (Math.abs(r - (r < 66 ? 53 : 80)) > 4.5 || Math.min(Math.abs(h.x), Math.abs(h.z)) > 88) { h.yaw += Math.PI; h.x -= Math.sin(h.yaw) * -0.3; h.z -= Math.cos(h.yaw) * -0.3; }
+    }
+    _he.set(h.dead > 0 ? -Math.PI / 2 : Math.sin(t * 3 + h.ph) * 0.12, h.yaw, 0);
+    _hm.compose(_hp.set(h.x, h.dead > 0 ? 0.3 : 0, h.z), _hq.setFromEuler(_he), _hs); horde.setMatrixAt(i, _hm);
+  });
+  horde.instanceMatrix.needsUpdate = true;
+}
+const ambientHelis = [];
+const tracerGeo = new THREE.BufferGeometry(), TRACERS = 48, tracerPos = new Float32Array(TRACERS * 6);
+tracerGeo.setAttribute('position', new THREE.BufferAttribute(tracerPos, 3));
+const tracerLines = new THREE.LineSegments(tracerGeo, new THREE.LineBasicMaterial({ color: 0xffb050, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, fog: false }));
+tracerLines.frustumCulled = false; scene.add(tracerLines);
+let tracerIdx = 0; const tracerLife = new Float32Array(TRACERS);
+const impactFx = Array.from({ length: 16 }, () => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  s.material.color.setRGB(4, 1.8, 0.6); s.visible = false; scene.add(s); return { s, life: 0 }; });
+let impactIdx = 0;
+function setupAmbientHelis(model) {
+  const N = IS_TOUCH ? 2 : 3;
+  for (let i = 0; i < N; i++) {
+    const g = new THREE.Group(), m = model.clone(); g.add(m); scene.add(g);
+    // a searchlight cone under the nose
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(6, 42, 16, 1, true).translate(0, -21, 0),
+      new THREE.MeshBasicMaterial({ color: 0xcfe0ff, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    cone.position.set(0, -1.2, -3); g.add(cone);
+    const beacon = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    beacon.material.color.setRGB(4, 4, 4.5); beacon.scale.setScalar(2.4); beacon.position.set(0, 1.2, 7); g.add(beacon); // white tail strobe
+    for (const [sx, c] of [[-1, [4, 0.25, 0.2]], [1, [0.2, 4, 0.5]]]) { // red port / green starboard
+      const nl = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      nl.material.color.setRGB(...c); nl.scale.setScalar(1.5); nl.position.set(sx * 2.2, -0.2, 0); g.add(nl);
+    }
+    const nose = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    nose.material.color.setRGB(3, 3.2, 4); nose.scale.setScalar(3); nose.position.set(0, -1.3, -3); g.add(nose); // searchlight lamp
+    const off = i === 1 ? 80 : 53;
+    ambientHelis.push({ g, rotor: m.getObjectByName('mainRotor'), tail: m.getObjectByName('tailRotor'), cone, beacon,
+      off, s: i / N * 8 * off, h: 34 + i * 5, spd: (10 + i * 3) * (i % 2 ? 1 : -1), rad: i * 3.1,
+      fireT: 2 + i * 3, burst: 0, target: null, cd: 0 });
+  }
+}
+// a point on the square street loop of half-size `off`, `s` metres along it
+function streetLoop(off, s) {
+  const L = 8 * off; s = ((s % L) + L) % L;
+  const side = Math.floor(s / (2 * off)), u = s % (2 * off) - off;
+  return side === 0 ? [u, -off] : side === 1 ? [off, u] : side === 2 ? [-u, off] : [-off, -u];
+}
+function updateAmbientHelis(dt, t) {
+  updateHorde(dt, t);
+  for (const h of ambientHelis) {
+    h.s += h.spd * dt;
+    // average a few points so it cuts the corners smoothly; look ahead for the heading
+    const pts = [-4, 0, 4].map(o => streetLoop(h.off, h.s + o * Math.sign(h.spd)));
+    const x = (pts[0][0] + pts[1][0] + pts[2][0]) / 3, z = (pts[0][1] + pts[1][1] + pts[2][1]) / 3, y = h.h + Math.sin(t * 0.7 + h.rad) * 1.2;
+    const ah = streetLoop(h.off, h.s + 10 * Math.sign(h.spd)), yaw = Math.atan2(-(ah[0] - x), -(ah[1] - z));
+    const prevYaw = h.yaw ?? yaw; let dy = yaw - prevYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); h.yaw = prevYaw + dy * Math.min(1, dt * 2.5);
+    h.g.position.set(x, y, z); h.g.rotation.set(0.1, h.yaw, -dy * 0.8, 'YXZ');
+    if (h.rotor) h.rotor.rotation.y += dt * 28; if (h.tail) h.tail.rotation.x += dt * 40;
+    h.beacon.visible = (t * 1.3 + h.rad) % 1 < 0.08; // quick strobe flash
+    h.cone.rotation.x = Math.sin(t * 0.5 + h.rad) * 0.35;
+    // pick a zombie under the chopper and hose it down
+    h.fireT -= dt;
+    if (h.fireT <= 0 && h.burst <= 0) {
+      let best = null, bd = 30 * 30;
+      for (const zb of hordeState) if (zb.dead <= 0) { const d = (zb.x - x) ** 2 + (zb.z - z) ** 2; if (d < bd) { bd = d; best = zb; } }
+      if (best) { h.target = best; h.burst = 1.2 + R() * 1.4; }
+      h.fireT = 3 + R() * 5;
+    }
+    if (h.burst > 0) {
+      h.burst -= dt; h.cd -= dt;
+      if (h.cd <= 0 && h.target) {
+        h.cd = 0.05;
+        const side = Math.sign(h.spd) || 1, mx = x + Math.cos(h.g.rotation.y) * 1.6 * side, mz = z - Math.sin(h.g.rotation.y) * 1.6 * side, my = y - 0.4;
+        const tx = h.target.x + (R() - .5) * 2.5, tz = h.target.z + (R() - .5) * 2.5;
+        const k = tracerIdx * 6, f = 0.55 + R() * 0.35; // draw a short tracer streak part-way down the line of fire
+        tracerPos[k] = mx + (tx - mx) * (f - 0.25); tracerPos[k + 1] = my + (0.1 - my) * (f - 0.25); tracerPos[k + 2] = mz + (tz - mz) * (f - 0.25);
+        tracerPos[k + 3] = mx + (tx - mx) * f; tracerPos[k + 4] = my + (0.1 - my) * f; tracerPos[k + 5] = mz + (tz - mz) * f;
+        tracerLife[tracerIdx] = 0.06; tracerIdx = (tracerIdx + 1) % TRACERS;
+        const fx = impactFx[impactIdx]; impactIdx = (impactIdx + 1) % impactFx.length;
+        fx.s.position.set(tx, 0.4, tz); fx.s.scale.setScalar(1 + R()); fx.life = 0.12; fx.s.visible = true;
+        for (const zb of hordeState) if (zb.dead <= 0 && (zb.x - tx) ** 2 + (zb.z - tz) ** 2 < 4) zb.dead = 7 + R() * 6;
+        if (phase === 'playing' && R() < 0.35) { const d = camera.position.distanceTo(_hp.set(x, y, z)); sfx.shot(Math.min(0.12, 6 / d)); }
+      }
+    }
+  }
+  for (let i = 0; i < TRACERS; i++) if (tracerLife[i] > 0) { tracerLife[i] -= dt; if (tracerLife[i] <= 0) tracerPos.fill(0, i * 6, i * 6 + 6); }
+  tracerGeo.attributes.position.needsUpdate = true;
+  for (const fx of impactFx) if (fx.life > 0) { fx.life -= dt; if (fx.life <= 0) fx.s.visible = false; }
+}
 // the inside of the chopper the gunners ride in: cabin, bench, bulkhead and a cockpit with pilots and glowing instruments
 function makeCabin() {
   const g = new THREE.Group();
