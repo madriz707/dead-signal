@@ -904,6 +904,13 @@ function navStep(x, z) {
 
 // ---- real furniture (glTF from Poly Haven) ----
 const gltfLoader = new GLTFLoader();
+// load a .glb, retrying a few times with a fresh request if the download gets cut off (weak phone signal)
+function loadGLB(url, cb, tries = 4) {
+  gltfLoader.load(url, g => { try { cb(g); } catch (e) { console.error('model setup failed', url, e); } }, undefined, e => {
+    console.warn('model load failed, retrying', url, e && e.message);
+    if (tries > 1) setTimeout(() => loadGLB(url.split('?')[0] + '?retry=' + tries, cb, tries - 1), 2000);
+  });
+}
 const FURNITURE = [
   ['sofa', 6, -6.2, 0], ['armchair', 3.2, -5.4, 0.6], ['coffee', 6, -4.7, 0], ['shelf', 8.7, -1.5, -Math.PI / 2],
   ['bed', -6.6, -5.0, 0], ['cabinet', -3, -6.65, 0], ['table', 0.5, 4.2, 0], ['chair', -0.4, 4.2, Math.PI / 2],
@@ -972,18 +979,18 @@ function swapCars() {
     m.traverse(o => { if (o.isMesh) o.receiveShadow = true; }); scene.add(m);
   }
 }
-gltfLoader.load('assets/vehicles/car.glb', gl => {
+loadGLB('assets/vehicles/car.glb', gl => {
   const g = fitModel(bakeMerged(gl.scene), 4.4); g.children.forEach(m => m.geometry.rotateY(Math.PI / 2)); // its length runs along z; ours along x
   carTemplates[0] = g; swapCars();
 }, undefined, () => {});
-gltfLoader.load('assets/vehicles/copcars.glb', gl => {
+loadGLB('assets/vehicles/copcars.glb', gl => {
   for (const [i, key] of [[1, 'Object004'], [2, 'Object005']]) {
     const g = fitModel(bakeMerged(gl.scene, m => m.name.startsWith(key)), 4.9); g.children.forEach(m => m.geometry.rotateY(Math.PI / 2));
     carTemplates[i] = g;
   }
   swapCars();
 }, undefined, () => {});
-for (const kind of ['house1', 'house2']) gltfLoader.load(`assets/vehicles/${kind}.glb`, gl => {
+for (const kind of ['house1', 'house2']) loadGLB(`assets/vehicles/${kind}.glb`, gl => {
   const tpl = fitModel(bakeMerged(gl.scene), kind === 'house2' ? 8.5 : 5.8, true);
   for (const n of NEIGHBOR_HOUSES) {
     if (n.kind !== kind) continue;
@@ -2881,7 +2888,7 @@ function makeHeli() {
 }
 const heliWorld = makeHeli();                          // the helicopter other players see
 // swap in the real UH-60 Black Hawk model when it loads; its rotor blades are split out so they can spin
-gltfLoader.load('assets/vehicles/heli.glb', gl => {
+loadGLB('assets/vehicles/heli.glb', gl => {
   const S = 4.5, src = gl.scene; src.updateMatrixWorld(true);
   const model = new THREE.Group(); model.rotation.y = Math.PI; model.scale.setScalar(S); // model nose is +z, ours is -z
   const mainHub = new THREE.Vector3(0, 0.14, 0.24), tailHub = new THREE.Vector3(-0.036, 0.16, -1.08);
@@ -3092,7 +3099,7 @@ const heliVM = new THREE.Group();
   heliVM.position.set(0.16, -0.1, 0.05); heliVM.scale.setScalar(0.75); // sit low and to the right like a door gun
   heliVM.visible = false; camera.add(heliVM);
   // real M134 model replaces the simple one; its barrel cluster spins on its own
-  gltfLoader.load('assets/vehicles/minigun.glb', gl => {
+  loadGLB('assets/vehicles/minigun.glb', gl => {
     const src = gl.scene; src.updateMatrixWorld(true);
     const parts = []; // [geometry in model space, material, name]
     src.traverse(m => {
